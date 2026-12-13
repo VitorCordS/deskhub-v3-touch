@@ -1,9 +1,9 @@
 /*
- * DeskHub v3.0 — Touch Smart Display Edition
- * Hardware: ESP8266 (NodeMCU V3) @ 160 MHz + Display 2.4" SPI TFT 320x240 (ILI9341) + Touch XPT2046
+ * DeskHub Pro Touch v3.1.3 — Touch Smart Display Edition
+ * Hardware: ESP8266 (NodeMCU V3) @ 160 MHz + Display 2.4" SPI TFT 320x240 (ST7789V ou ILI9341) + Touch XPT2046 + SD
  *
  * IMPORTANTE — Compatibilidade da tela 2.4":
- *   Use a versao SPI (placa vermelha com 14 pinos em linha + chip touch XPT2046).
+ *   Use a versao SPI (placa vermelha com 14 pinos em linha + chip touch XPT2046 — driver ST7789V ou ILI9341).
  *   (Versoes "Shield Arduino Uno" paralelas 8-bit NAO servem no ESP8266.)
  *
  * Pinagem SPI compartilhada (Display + Touch + SD Card no mesmo NodeMCU V3):
@@ -38,7 +38,16 @@
 #include <time.h>
 #include <math.h>
 #include <Adafruit_GFX.h>
-#include <Adafruit_ILI9341.h>
+// Driver da tela 2.4" SPI 240x320:
+//   1 = ST7789V (padrao — paineis 2.4" SPI ST7789V modernos)
+//   0 = ILI9341 (paineis 2.4" SPI ILI9341 classicos)
+#define USE_ST7789V_DRIVER  1
+#define ST7789_INVERT_DEF   false // Se as cores ficarem invertidas, use /view?mode=invert (salva na EEPROM!)
+#if USE_ST7789V_DRIVER
+  #include <Adafruit_ST7789.h>
+#else
+  #include <Adafruit_ILI9341.h>
+#endif
 #include <XPT2046_Touchscreen.h>
 #include <ArduinoJson.h>
 #include "secrets.h"
@@ -110,21 +119,26 @@ constexpr unsigned long ACTIVITY_TIMEOUT_MS      = 35000;
 constexpr unsigned long WEATHER_REFRESH_MS       = 900000;
 constexpr unsigned long WEATHER_RETRY_MS         = 60000;
 
+#if USE_ST7789V_DRIVER
+Adafruit_ST7789 tft(TFT_CS, TFT_DC, TFT_RST);
+#else
 Adafruit_ILI9341 tft(TFT_CS, TFT_DC, TFT_RST);
+#endif
 XPT2046_Touchscreen ts(TOUCH_CS);
 ESP8266WebServer server(80);
 
-// ======================== Calibracao Touch (EEPROM) ========================
+// ======================== Calibracao Touch + Inversao ST7789V (EEPROM) ========================
 struct TouchCalData {
   uint16_t magic;
   int16_t minX;
   int16_t maxX;
   int16_t minY;
   int16_t maxY;
+  uint8_t invertColors;
 };
 
-constexpr uint16_t TOUCH_CAL_MAGIC = 0xD35B;
-TouchCalData touchCal = { TOUCH_CAL_MAGIC, 260, 3850, 280, 3800 };
+constexpr uint16_t TOUCH_CAL_MAGIC = 0xD35E;
+TouchCalData touchCal = { TOUCH_CAL_MAGIC, 260, 3850, 280, 3800, ST7789_INVERT_DEF ? 1 : 0 };
 
 // ======================== Estados Principais ========================
 enum DisplayMode {
@@ -3098,11 +3112,14 @@ void handleOptions() { sendCorsHeaders(); server.send(204); }
 
 void handlePing() {
   sendCorsHeaders();
-  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.1.2\",\"res\":\"320x240\",\"ip\":\"") +
+  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.1.3\",\"driver\":\"") +
+    (USE_ST7789V_DRIVER ? "ST7789V" : "ILI9341") +
+    "\",\"res\":\"320x240\",\"ip\":\"" +
     WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() +
     "\",\"rssi\":" + String(WiFi.RSSI()) +
     ",\"uptime\":" + String(millis() / 1000) +
     ",\"reconnects\":" + String(dhWifiReconnectCount) +
+    ",\"invert\":" + (touchCal.invertColors ? "true" : "false") +
     ",\"screen\":\"" + screenNameStr(currentScreen) +
     "\",\"sd\":" + (sdReady ? "true" : "false") +
     ",\"sdWallpapers\":" + String(sdWallpaperCount) +
@@ -3180,6 +3197,7 @@ void handleViewCommand() {
   else if (m == "prev")      cycleView(now, -1);
   else if (m == "menu")      menuOpen = !menuOpen;
   else if (m == "wifi")      { wifiUiActive = true; wifiKbOpen = false; wifiListPage = 0; dhWifiScanNearby(); needWifiUiRedraw = true; }
+  else if (m == "invert")    { touchCal.invertColors = touchCal.invertColors ? 0 : 1; tft.invertDisplay(touchCal.invertColors != 0); saveTouchCalibration(); }
   else if (m == "calibrate") { calActive = true; calStage = 0; }
 
   lastViewChangeMs = now;
@@ -3489,7 +3507,14 @@ void setup() {
   loadTouchCalibration();
   dhWifiInitEeprom();
 
+#if USE_ST7789V_DRIVER
+  tft.init(240, 320);
+  tft.setSPISpeed(27000000);
+  tft.invertDisplay(touchCal.invertColors != 0);
+#else
   tft.begin(27000000);
+  tft.invertDisplay(touchCal.invertColors != 0);
+#endif
   tft.setRotation(DISPLAY_ROTATION);
   tft.setTextWrap(false);
   tft.fillScreen(COL_BG);
