@@ -306,6 +306,22 @@ struct GearState {
   unsigned long lastUpdateMs = 0;
 };
 
+struct DeckSlot {
+  String label;
+  String icon;
+  String color;
+  String action;
+};
+
+DeckSlot deckSlots[6] = {
+  { "MIC",      "mic",     "green",  "mic_mute" },
+  { "SOM",      "vol",     "cyan",   "vol_mute" },
+  { "CLIP",     "cam",     "yellow", "deck_clip" },
+  { "DISCORD",  "discord", "purple", "deck_discord" },
+  { "TRAVAR",   "lock",    "orange", "deck_lock" },
+  { "TELA OFF", "moon",    "blue",   "deck_screen_off" }
+};
+
 TrackState track;
 DiscordState discord;
 GameState game;
@@ -2025,7 +2041,169 @@ void renderGearScreen() {
   drawSwipeIndicator(2, 6);
 }
 
-// ======================== Tela Touch Stream Deck (SCR_DECK — 6 Macros 3x2) ========================
+// ======================== Tela Touch Stream Deck Customizavel (SCR_DECK — 6 Slots 3x2 + 16 Icones!) ========================
+uint16_t deckColorFromName(const String& c) {
+  if (c == "green")  return COL_SPOTIFY;
+  if (c == "red")    return COL_ACCENT;
+  if (c == "orange") return COL_POMO;
+  if (c == "purple") return COL_DISCORD;
+  if (c == "blue")   return COL_STEAM;
+  if (c == "yellow") return COL_SUN;
+  if (c == "pink")   return COL_CAT_PINK;
+  return COL_CYAN;
+}
+
+void drawDeckVectorIcon(const String& ic, int16_t cx, int16_t cy, uint16_t col, uint16_t bg, bool mutedOverlay) {
+  if (ic == "mic") {
+    tft.fillRoundRect(cx - 4, cy - 12, 9, 14, 4, col);
+    tft.drawCircle(cx, cy - 2, 8, col);
+    tft.fillRect(cx - 9, cy - 11, 19, 9, bg);
+    tft.fillRoundRect(cx - 4, cy - 12, 9, 14, 4, col);
+    tft.drawFastVLine(cx, cy + 6, 5, col);
+    tft.drawFastHLine(cx - 5, cy + 11, 11, col);
+    if (mutedOverlay) { tft.drawLine(cx - 10, cy + 10, cx + 10, cy - 10, COL_TEXT); tft.drawLine(cx - 9, cy + 10, cx + 11, cy - 10, COL_TEXT); }
+  } else if (ic == "vol") {
+    tft.fillRect(cx - 10, cy - 4, 5, 9, col);
+    tft.fillTriangle(cx - 5, cy - 4, cx + 2, cy - 10, cx + 2, cy + 10, col);
+    tft.fillTriangle(cx - 5, cy + 4, cx - 5, cy - 4, cx + 2, cy + 10, col);
+    if (mutedOverlay) {
+      tft.drawLine(cx + 5, cy - 4, cx + 11, cy + 4, COL_TEXT);
+      tft.drawLine(cx + 11, cy - 4, cx + 5, cy + 4, COL_TEXT);
+    } else {
+      tft.drawFastVLine(cx + 6, cy - 4, 9, col);
+      tft.drawFastVLine(cx + 10, cy - 7, 15, col);
+    }
+  } else if (ic == "cam") {
+    tft.fillRoundRect(cx - 12, cy - 7, 24, 16, 3, col);
+    tft.fillRect(cx - 5, cy - 10, 10, 4, col);
+    tft.fillCircle(cx, cy + 1, 5, bg);
+    tft.fillCircle(cx, cy + 1, 3, col);
+  } else if (ic == "discord") {
+    drawAppLogo("discord", cx, cy, 12);
+  } else if (ic == "spotify") {
+    tft.fillCircle(cx, cy, 12, col);
+    tft.drawFastHLine(cx - 6, cy - 4, 13, bg);
+    tft.drawFastHLine(cx - 5, cy,     11, bg);
+    tft.drawFastHLine(cx - 4, cy + 4, 9,  bg);
+  } else if (ic == "steam") {
+    tft.fillRoundRect(cx - 12, cy - 7, 24, 14, 6, col);
+    tft.fillRect(cx - 8, cy - 1, 6, 2, bg);
+    tft.fillRect(cx - 6, cy - 3, 2, 6, bg);
+    tft.fillCircle(cx + 6, cy - 2, 2, bg);
+    tft.fillCircle(cx + 3, cy + 2, 2, bg);
+  } else if (ic == "ytm") {
+    tft.fillCircle(cx, cy, 12, col);
+    tft.fillTriangle(cx - 4, cy - 6, cx - 4, cy + 6, cx + 7, cy, COL_TEXT);
+  } else if (ic == "lock") {
+    tft.drawCircle(cx, cy - 5, 6, col);
+    tft.fillRect(cx - 8, cy - 3, 17, 14, col);
+    tft.fillCircle(cx, cy + 3, 2, bg);
+    tft.fillRect(cx - 1, cy + 4, 3, 4, bg);
+  } else if (ic == "moon") {
+    tft.fillCircle(cx, cy, 10, col);
+    tft.fillCircle(cx + 5, cy - 3, 9, bg);
+  } else if (ic == "globe") {
+    tft.drawCircle(cx, cy, 11, col);
+    tft.drawFastHLine(cx - 10, cy, 21, col);
+    tft.drawFastVLine(cx, cy - 10, 21, col);
+    tft.drawCircle(cx, cy, 5, col);
+  } else if (ic == "play") {
+    tft.fillTriangle(cx - 8, cy - 10, cx - 8, cy + 10, cx + 4, cy, col);
+    tft.fillRect(cx + 6, cy - 9, 3, 18, col);
+  } else if (ic == "next") {
+    tft.fillTriangle(cx - 10, cy - 8, cx - 10, cy + 8, cx + 1, cy, col);
+    tft.fillTriangle(cx + 1, cy - 8, cx + 1, cy + 8, cx + 11, cy, col);
+  } else if (ic == "bolt") {
+    tft.fillTriangle(cx + 2, cy - 12, cx - 8, cy + 1, cx + 1, cy + 1, col);
+    tft.fillTriangle(cx - 1, cy - 1, cx + 8, cy - 1, cx - 2, cy + 12, col);
+  } else if (ic == "folder") {
+    tft.fillRoundRect(cx - 12, cy - 5, 24, 16, 2, col);
+    tft.fillRect(cx - 12, cy - 9, 10, 5, col);
+  } else if (ic == "calc") {
+    tft.drawRoundRect(cx - 9, cy - 11, 18, 22, 2, col);
+    tft.fillRect(cx - 6, cy - 8, 12, 5, col);
+    for (int r = 0; r < 2; r++) for (int c = 0; c < 3; c++) tft.fillRect(cx - 6 + c * 5, cy + r * 5, 3, 3, col);
+  } else if (ic == "heart") {
+    tft.fillCircle(cx - 5, cy - 3, 6, col);
+    tft.fillCircle(cx + 5, cy - 3, 6, col);
+    tft.fillTriangle(cx - 11, cy - 1, cx + 11, cy - 1, cx, cy + 11, col);
+  } else {
+    tft.fillCircle(cx, cy, 9, col);
+  }
+}
+
+void drawSingleDeckTile(int idx, bool flash) {
+  int colIdx = idx % 3;
+  int rowIdx = idx / 3;
+  int16_t x = 10 + colIdx * 102;
+  int16_t y = 38 + rowIdx * 90;
+  int16_t w = 96, h = 82;
+
+  DeckSlot& s = deckSlots[idx];
+  bool isMicAct = (s.action == "mic_mute");
+  bool isVolAct = (s.action == "vol_mute");
+  bool isMuted  = (isMicAct && gear.micMuted) || (isVolAct && gear.volMuted);
+
+  uint16_t ac = isMuted ? COL_ACCENT : deckColorFromName(s.color);
+  uint16_t bg = flash ? ac : (isMuted ? 0x5800 : COL_CARD);
+  uint16_t fg = flash ? COL_BG : ac;
+
+  tft.fillRoundRect(x, y, w, h, 8, bg);
+  tft.drawRoundRect(x, y, w, h, 8, ac);
+  tft.drawFastHLine(x + 8, y + 1, w - 16, ac);
+
+  drawDeckVectorIcon(s.icon, x + w / 2, y + 32, fg, bg, isMuted);
+
+  String lbl = s.label;
+  if (isMicAct) lbl = gear.micMuted ? "MIC OFF" : (s.label.length() ? s.label : "MIC ON");
+  if (isVolAct) lbl = gear.volMuted ? "SOM OFF" : (s.label.length() ? s.label : "SOM");
+  if (lbl.length() > 12) lbl = lbl.substring(0, 12);
+
+  tft.setTextSize(1);
+  tft.setTextColor(flash ? COL_BG : COL_TEXT, bg);
+  int16_t tw = lbl.length() * 6;
+  tft.setCursor(x + (w - tw) / 2, y + 62);
+  tft.print(lbl);
+}
+
+void saveDeckToSd() {
+  if (!sdReady) return;
+  File f = SD.open("/deck.json", FILE_WRITE);
+  if (!f) return;
+  f.seek(0);
+  JsonDocument doc;
+  JsonArray arr = doc["btns"].to<JsonArray>();
+  for (int i = 0; i < 6; i++) {
+    JsonObject o = arr.add<JsonObject>();
+    o["l"] = deckSlots[i].label;
+    o["i"] = deckSlots[i].icon;
+    o["c"] = deckSlots[i].color;
+    o["a"] = deckSlots[i].action;
+  }
+  serializeJson(doc, f);
+  f.close();
+}
+
+void loadDeckFromSd() {
+  if (!sdReady || !SD.exists("/deck.json")) return;
+  File f = SD.open("/deck.json", FILE_READ);
+  if (!f) return;
+  JsonDocument doc;
+  if (!deserializeJson(doc, f) && doc["btns"].is<JsonArray>()) {
+    JsonArray arr = doc["btns"].as<JsonArray>();
+    int idx = 0;
+    for (JsonObject o : arr) {
+      if (idx >= 6) break;
+      deckSlots[idx].label  = String(o["l"] | deckSlots[idx].label.c_str());
+      deckSlots[idx].icon   = String(o["i"] | deckSlots[idx].icon.c_str());
+      deckSlots[idx].color  = String(o["c"] | deckSlots[idx].color.c_str());
+      deckSlots[idx].action = String(o["a"] | deckSlots[idx].action.c_str());
+      idx++;
+    }
+  }
+  f.close();
+}
+
 void renderDeckScreen() {
   tft.fillScreen(COL_BG);
   tft.fillRect(0, 0, SCREEN_W, 3, COL_POMO);
@@ -2035,26 +2213,12 @@ void renderDeckScreen() {
   tft.print("STREAM DECK");
   drawGlobalTopBadges(314, 10, COL_BG);
 
-  // Linha 1 (y=38, h=82)
-  uint16_t micBg = gear.micMuted ? 0x6000 : COL_CARD;
-  uint16_t micBd = gear.micMuted ? COL_ACCENT : COL_SPOTIFY;
-  drawTouchButton(10,  38, 96, 82, gear.micMuted ? "MIC OFF" : "MIC ON",   micBg, micBd, gear.micMuted ? COL_ACCENT : COL_SPOTIFY, 1);
-
-  uint16_t volBg = gear.volMuted ? 0x6000 : COL_CARD;
-  uint16_t volBd = gear.volMuted ? COL_ACCENT : COL_CYAN;
-  drawTouchButton(112, 38, 96, 82, gear.volMuted ? "SOM OFF" : "SOM MUTE", volBg, volBd, gear.volMuted ? COL_ACCENT : COL_CYAN, 1);
-
-  drawTouchButton(214, 38, 96, 82, "PRINT/CLIP", COL_CARD, COL_SUN, COL_SUN, 1);
-
-  // Linha 2 (y=128, h=82)
-  drawTouchButton(10,  128, 96, 82, "DISCORD",    COL_CARD, COL_DISCORD, COL_DISCORD2, 1);
-  drawTouchButton(112, 128, 96, 82, "TRAVAR PC",  COL_CARD, COL_POMO,    COL_POMO,     1);
-  drawTouchButton(214, 128, 96, 82, "TELA OFF",   COL_CARD, COL_STEAM,   COL_STEAM,    1);
+  for (int i = 0; i < 6; i++) drawSingleDeckTile(i, false);
 
   tft.setTextSize(1);
   tft.setTextColor(COL_TIME, COL_BG);
   tft.setCursor(12, 218);
-  tft.print("Toque no botao para acionar no Windows");
+  tft.print("Customize icones e atalhos no DeskHub Studio");
   drawSwipeIndicator(3, 6);
 }
 
@@ -3313,12 +3477,19 @@ void handleTapAt(int16_t tx, int16_t ty) {
   }
 
   if (currentScreen == SCR_DECK) {
-    if      (hitRect(tx, ty, 10,  38,  96, 82)) { gear.micMuted = !gear.micMuted; enqueuePcCommand("mic_mute"); needDeckRedraw = true; }
-    else if (hitRect(tx, ty, 112, 38,  96, 82)) { gear.volMuted = !gear.volMuted; enqueuePcCommand("vol_mute"); needDeckRedraw = true; }
-    else if (hitRect(tx, ty, 214, 38,  96, 82)) { enqueuePcCommand("deck_clip"); }
-    else if (hitRect(tx, ty, 10,  128, 96, 82)) { enqueuePcCommand("deck_discord"); }
-    else if (hitRect(tx, ty, 112, 128, 96, 82)) { enqueuePcCommand("deck_lock"); }
-    else if (hitRect(tx, ty, 214, 128, 96, 82)) { enqueuePcCommand("deck_screen_off"); }
+    for (int i = 0; i < 6; i++) {
+      int16_t bx = 10 + (i % 3) * 102;
+      int16_t by = 38 + (i / 3) * 90;
+      if (hitRect(tx, ty, bx, by, 96, 82)) {
+        drawSingleDeckTile(i, true);
+        if (deckSlots[i].action == "mic_mute") gear.micMuted = !gear.micMuted;
+        if (deckSlots[i].action == "vol_mute") gear.volMuted = !gear.volMuted;
+        enqueuePcCommand(("deck_slot:" + String(i)).c_str());
+        delay(90);
+        drawSingleDeckTile(i, false);
+        return;
+      }
+    }
     return;
   }
 
@@ -3581,7 +3752,7 @@ void handleOptions() { sendCorsHeaders(); server.send(204); }
 
 void handlePing() {
   sendCorsHeaders();
-  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.5.0\",\"driver\":\"") +
+  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.5.1\",\"driver\":\"") +
     (USE_ST7789V_DRIVER ? "ST7789V" : "ILI9341") +
     "\",\"res\":\"320x240\",\"ip\":\"" +
     WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() +
@@ -3678,6 +3849,45 @@ void handleViewCommand() {
 
   lastViewChangeMs = now;
   server.send(200, "application/json", String("{\"ok\":true,\"screen\":\"") + screenNameStr(computeDesiredScreen(now)) + "\"}");
+}
+
+void handleDeckConfig() {
+  sendCorsHeaders();
+  if (server.method() == HTTP_GET) {
+    JsonDocument doc;
+    doc["ok"] = true;
+    JsonArray arr = doc["btns"].to<JsonArray>();
+    for (int i = 0; i < 6; i++) {
+      JsonObject o = arr.add<JsonObject>();
+      o["l"] = deckSlots[i].label;
+      o["i"] = deckSlots[i].icon;
+      o["c"] = deckSlots[i].color;
+      o["a"] = deckSlots[i].action;
+    }
+    String out; serializeJson(doc, out);
+    server.send(200, "application/json", out);
+    return;
+  }
+  if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"error\":\"missing body\"}"); return; }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) || !doc["btns"].is<JsonArray>()) {
+    server.send(400, "application/json", "{\"error\":\"invalid json\"}");
+    return;
+  }
+  JsonArray arr = doc["btns"].as<JsonArray>();
+  int idx = 0;
+  for (JsonObject o : arr) {
+    if (idx >= 6) break;
+    deckSlots[idx].label  = String(o["l"] | deckSlots[idx].label.c_str());
+    deckSlots[idx].icon   = String(o["i"] | deckSlots[idx].icon.c_str());
+    deckSlots[idx].color  = String(o["c"] | deckSlots[idx].color.c_str());
+    deckSlots[idx].action = String(o["a"] | deckSlots[idx].action.c_str());
+    idx++;
+  }
+  saveDeckToSd();
+  if (doc["show"] | false) { menuOpen = false; viewOverride = VIEW_DECK; }
+  needDeckRedraw = true;
+  server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void handleGear() {
@@ -4031,6 +4241,9 @@ void registerAllHttpRoutesV3() {
   server.on("/sysstats", HTTP_OPTIONS, handleOptions);
   server.on("/gear", HTTP_POST, handleGear);
   server.on("/gear", HTTP_OPTIONS, handleOptions);
+  server.on("/deck", HTTP_POST, handleDeckConfig);
+  server.on("/deck", HTTP_GET, handleDeckConfig);
+  server.on("/deck", HTTP_OPTIONS, handleOptions);
   server.on("/cat", HTTP_POST, handleCatCommand);
   server.on("/cat", HTTP_GET, handleCatCommand);
   server.on("/cat", HTTP_OPTIONS, handleOptions);
@@ -4073,6 +4286,7 @@ void setup() {
   ts.setRotation(DISPLAY_ROTATION);
 
   initSdCard();
+  loadDeckFromSd();
   registerAllHttpRoutesV3();
 
   bool wifiOk = connectWiFi();

@@ -72,6 +72,21 @@ namespace DeskHubApp
     }
 
     // ======================== Configuracao Local ========================
+    public class DeckButtonConfig
+    {
+        public string label = "BOTAO";
+        public string icon = "bolt";
+        public string color = "cyan";
+        public string action = "mic_mute";
+        public string target = "";
+
+        public DeckButtonConfig() { }
+        public DeckButtonConfig(string l, string i, string c, string a, string t)
+        {
+            label = l; icon = i; color = c; action = a; target = t;
+        }
+    }
+
     public class AppConfig
     {
         public string espUrl = "http://192.168.15.12";
@@ -99,6 +114,22 @@ namespace DeskHubApp
         // Steam Official Web API
         public string steamApiKey = "";
         public string steamId = "";
+
+        // Touch Stream Deck (6 botoes customizaveis v3.5.1)
+        public List<DeckButtonConfig> deckButtons = CreateDefaultDeck();
+
+        public static List<DeckButtonConfig> CreateDefaultDeck()
+        {
+            return new List<DeckButtonConfig>
+            {
+                new DeckButtonConfig("MIC",      "mic",     "green",  "mic_mute",        ""),
+                new DeckButtonConfig("SOM",      "vol",     "cyan",   "vol_mute",        ""),
+                new DeckButtonConfig("CLIP",     "cam",     "yellow", "deck_clip",       ""),
+                new DeckButtonConfig("DISCORD",  "discord", "purple", "deck_discord",    ""),
+                new DeckButtonConfig("TRAVAR",   "lock",    "orange", "deck_lock",       ""),
+                new DeckButtonConfig("TELA OFF", "moon",    "blue",   "deck_screen_off", "")
+            };
+        }
 
         public List<string> ignoreApps = new List<string>
         {
@@ -138,6 +169,42 @@ namespace DeskHubApp
             keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
             keybd_event(0x10, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
             keybd_event(0x11, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
+
+        public static void SendHotkeyCombo(string combo)
+        {
+            if (string.IsNullOrWhiteSpace(combo)) return;
+            var parts = combo.ToUpperInvariant().Split(new char[] { '+', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var mods = new List<byte>();
+            byte mainKey = 0;
+            foreach (string raw in parts)
+            {
+                string p = raw.Trim();
+                if (p == "CTRL" || p == "CONTROL") mods.Add(0x11);
+                else if (p == "SHIFT") mods.Add(0x10);
+                else if (p == "ALT") mods.Add(0x12);
+                else if (p == "WIN" || p == "LWIN") mods.Add(0x5B);
+                else if (p == "SPACE") mainKey = 0x20;
+                else if (p == "ENTER" || p == "RETURN") mainKey = 0x0D;
+                else if (p == "ESC" || p == "ESCAPE") mainKey = 0x1B;
+                else if (p == "TAB") mainKey = 0x09;
+                else if (p == "PRINTSCREEN" || p == "PRINT" || p == "PRTSC") mainKey = 0x2C;
+                else if (p == "DEL" || p == "DELETE") mainKey = 0x2E;
+                else if (p.Length == 1 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= '0' && p[0] <= '9'))) mainKey = (byte)p[0];
+                else if (p.StartsWith("F") && p.Length <= 3)
+                {
+                    int fn;
+                    if (int.TryParse(p.Substring(1), out fn) && fn >= 1 && fn <= 12) mainKey = (byte)(0x6F + fn);
+                }
+            }
+            foreach (byte m in mods) keybd_event(m, 0, 0, UIntPtr.Zero);
+            if (mainKey != 0)
+            {
+                keybd_event(mainKey, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(25);
+                keybd_event(mainKey, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            }
+            for (int i = mods.Count - 1; i >= 0; i--) keybd_event(mods[i], 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         }
 
         protected override void WndProc(ref Message m)
@@ -1622,7 +1689,7 @@ namespace DeskHubApp
             _tray.DoubleClick += delegate { OpenConfigWindow(); };
 
             var menu = new ContextMenuStrip();
-            var title = menu.Items.Add("DeskHub Studio v2.8 (Mini · Pro Touch · Circle)"); title.Enabled = false;
+            var title = menu.Items.Add("DeskHub Studio v3.5.1 (Mini · Pro Touch · Circle)"); title.Enabled = false;
             menu.Items.Add("-");
             menu.Items.Add("Abrir DeskHub Studio...", null, delegate { OpenConfigWindow(); });
             menu.Items.Add("Configurar Wi-Fi do Display (/wifi)...", null, delegate { try { Process.Start(Config.espUrl + "/wifi"); } catch { } });
@@ -1714,8 +1781,28 @@ namespace DeskHubApp
                 if (d.ContainsKey("spotifyExpiresUtc")) Config.spotifyExpiresUtc = Convert.ToInt64(d["spotifyExpiresUtc"]);
                 if (d.ContainsKey("steamApiKey") && d["steamApiKey"] != null) Config.steamApiKey = Convert.ToString(d["steamApiKey"]);
                 if (d.ContainsKey("steamId") && d["steamId"] != null) Config.steamId = Convert.ToString(d["steamId"]);
+                if (d.ContainsKey("deckButtons") && d["deckButtons"] is ArrayList)
+                {
+                    var arr = (ArrayList)d["deckButtons"];
+                    var loaded = new List<DeckButtonConfig>();
+                    foreach (object item in arr)
+                    {
+                        var m = item as Dictionary<string, object>;
+                        if (m == null) continue;
+                        loaded.Add(new DeckButtonConfig(
+                            m.ContainsKey("label")  ? Convert.ToString(m["label"])  : "BOTAO",
+                            m.ContainsKey("icon")   ? Convert.ToString(m["icon"])   : "bolt",
+                            m.ContainsKey("color")  ? Convert.ToString(m["color"])  : "cyan",
+                            m.ContainsKey("action") ? Convert.ToString(m["action"]) : "mic_mute",
+                            m.ContainsKey("target") ? Convert.ToString(m["target"]) : ""
+                        ));
+                    }
+                    if (loaded.Count == 6) Config.deckButtons = loaded;
+                }
             }
             catch { }
+            if (Config.deckButtons == null || Config.deckButtons.Count != 6)
+                Config.deckButtons = AppConfig.CreateDefaultDeck();
         }
 
         public void SaveConfig()
@@ -1994,6 +2081,84 @@ namespace DeskHubApp
             });
         }
 
+        private bool _deckSyncedOnce = false;
+
+        public bool SyncDeckToEsp(bool showOnEsp)
+        {
+            try
+            {
+                if (Config.deckButtons == null || Config.deckButtons.Count != 6)
+                    Config.deckButtons = AppConfig.CreateDefaultDeck();
+                var list = new List<Dictionary<string, object>>();
+                for (int i = 0; i < 6; i++)
+                {
+                    var b = Config.deckButtons[i];
+                    var o = new Dictionary<string, object>();
+                    o["l"] = ToAsciiSafe(b.label ?? "BTN");
+                    o["i"] = b.icon ?? "bolt";
+                    o["c"] = b.color ?? "cyan";
+                    o["a"] = b.action ?? "mic_mute";
+                    list.Add(o);
+                }
+                var payload = new Dictionary<string, object>();
+                payload["btns"] = list;
+                payload["show"] = showOnEsp;
+                string r = PostEspJson("/deck", payload);
+                bool ok = !string.IsNullOrEmpty(r) && r.Contains("ok");
+                if (ok) _deckSyncedOnce = true;
+                return ok;
+            }
+            catch { return false; }
+        }
+
+        public void ExecuteDeckSlot(int slotIdx)
+        {
+            if (Config.deckButtons == null || slotIdx < 0 || slotIdx >= Config.deckButtons.Count) return;
+            var btn = Config.deckButtons[slotIdx];
+            string act = (btn.action ?? "").Trim().ToLowerInvariant();
+            string tgt = (btn.target ?? "").Trim();
+
+            if (act == "mic_mute") { WindowsVolumeReader.ToggleMute(1); PollGearAndRadar(); }
+            else if (act == "vol_mute") { WindowsVolumeReader.ToggleMute(0); PollGearAndRadar(); }
+            else if (act == "deck_clip") { TakeQuickScreenshot(); }
+            else if (act == "deck_discord") { FocusOrLaunchDiscord(); }
+            else if (act == "deck_lock") { LockWorkStation(); }
+            else if (act == "deck_screen_off") { SendMessage((IntPtr)0xFFFF, 0x0112, (IntPtr)0xF170, (IntPtr)2); }
+            else if (act == "media_playpause" || act == "media_next" || act == "media_prev")
+            {
+                bool handled = _spotifyWasActive && SpotifyApi.ControlPlayback(Config, SaveConfig, act, _spotifyIsPlaying);
+                if (!handled)
+                {
+                    if (act == "media_playpause") HotkeyWindow.TapKey(0xB3);
+                    else if (act == "media_next") HotkeyWindow.TapKey(0xB0);
+                    else if (act == "media_prev") HotkeyWindow.TapKey(0xB1);
+                }
+            }
+            else if (act == "discord_mute") { if (!DiscordRpc.ToggleVoice(Config, SaveConfig, true)) HotkeyWindow.SendCtrlShiftKey(0x4D); }
+            else if (act == "discord_deafen") { if (!DiscordRpc.ToggleVoice(Config, SaveConfig, false)) HotkeyWindow.SendCtrlShiftKey(0x44); }
+            else if (act == "cat_pet") { FireCat("pet"); }
+            else if (act == "cat_play") { FireCat("play"); }
+            else if (act == "open_app" && !string.IsNullOrEmpty(tgt))
+            {
+                try { Process.Start(new ProcessStartInfo(tgt) { UseShellExecute = true }); } catch { }
+            }
+            else if (act == "open_url" && !string.IsNullOrEmpty(tgt))
+            {
+                try
+                {
+                    string u = tgt;
+                    if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        u = "https://" + u;
+                    Process.Start(new ProcessStartInfo(u) { UseShellExecute = true });
+                }
+                catch { }
+            }
+            else if (act == "hotkey" && !string.IsNullOrEmpty(tgt))
+            {
+                try { HotkeyWindow.SendHotkeyCombo(tgt); } catch { }
+            }
+        }
+
         private void ProcessResponseCommands(string jsonTxt)
         {
             if (!Config.enableTouchCommands || string.IsNullOrEmpty(jsonTxt) || jsonTxt.IndexOf("commands") < 0) return;
@@ -2005,7 +2170,12 @@ namespace DeskHubApp
                 foreach (object c in cmds)
                 {
                     string cmd = Convert.ToString(c);
-                    if (cmd == "media_playpause" || cmd == "media_next" || cmd == "media_prev")
+                    if (cmd.StartsWith("deck_slot:"))
+                    {
+                        int slot;
+                        if (int.TryParse(cmd.Substring(10), out slot)) ExecuteDeckSlot(slot);
+                    }
+                    else if (cmd == "media_playpause" || cmd == "media_next" || cmd == "media_prev")
                     {
                         bool handled = _spotifyWasActive && SpotifyApi.ControlPlayback(Config, SaveConfig, cmd, _spotifyIsPlaying);
                         if (!handled)
@@ -2054,6 +2224,7 @@ namespace DeskHubApp
                     if (tc % 4 == 1)
                     {
                         PollGearAndRadar();
+                        if (!_deckSyncedOnce && DetectedOnline) SyncDeckToEsp(false);
                     }
                     if (tc % 8 == 2)
                     {
@@ -2543,9 +2714,18 @@ namespace DeskHubApp
         private LiveGaugeCard _gCpu, _gRam, _gGpu;
         private System.Windows.Forms.Timer _uiTimer;
 
-        private readonly Panel[] _pages = new Panel[7];
-        private readonly Button[] _navBtns = new Button[7];
-        private readonly Panel[] _navPills = new Panel[7];
+        // Editor Stream Deck (v3.5.1)
+        private readonly Panel[] _deckTilePanels = new Panel[6];
+        private int _selectedDeckSlot = 0;
+        private bool _deckUiLoading = false;
+        private Label _lblDeckSlotHeader, _lblDeckTargetHint;
+        private TextBox _txtDeckLabel, _txtDeckTarget;
+        private ComboBox _cmbDeckIcon, _cmbDeckColor, _cmbDeckAction;
+        private Button _btnDeckBrowse;
+
+        private readonly Panel[] _pages = new Panel[8];
+        private readonly Button[] _navBtns = new Button[8];
+        private readonly Panel[] _navPills = new Panel[8];
         private int _activePage = 0;
 
         private readonly Color BG      = Color.FromArgb(14, 17, 24);
@@ -2563,7 +2743,7 @@ namespace DeskHubApp
         {
             _ctx = ctx;
             DoubleBuffered = true;
-            Text = "DeskHub Studio v3.5 — Central de Controle (Mini · Pro Touch · Circle)";
+            Text = "DeskHub Studio v3.5.1 — Central de Controle (Mini · Pro Touch · Circle)";
             Icon = DeskHubContext.CreateAppIcon();
             ClientSize = new Size(760, 540);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -2638,26 +2818,27 @@ namespace DeskHubApp
             var logoPic = new PictureBox { Left = 14, Top = 14, Width = 40, Height = 40, BackColor = SIDE, SizeMode = PictureBoxSizeMode.Zoom, Image = DeskHubContext.LoadBrandLogoImage() };
             side.Controls.Add(logoPic);
             side.Controls.Add(new Label { Text = "DeskHub", Left = 60, Top = 16, Width = 112, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
-            side.Controls.Add(new Label { Text = "STUDIO  v3.5.0", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
+            side.Controls.Add(new Label { Text = "STUDIO  v3.5.1", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
 
             string[] navLabels = new string[] {
                 "  Dashboard", "  Display & Wi-Fi", "  Spotify API",
-                "  Discord RPC", "  Steam API", "  Perifericos & Deck", "  Sistema"
+                "  Discord RPC", "  Steam API", "  Perifericos & BT",
+                "  Stream Deck", "  Sistema"
             };
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < 8; i++)
             {
                 int pageIdx = i;
-                int y = 70 + i * 42;
-                var pill = new Panel { Left = 0, Top = y + 7, Width = 4, Height = 24, BackColor = CYAN, Visible = false };
+                int y = 66 + i * 38;
+                var pill = new Panel { Left = 0, Top = y + 6, Width = 4, Height = 24, BackColor = CYAN, Visible = false };
                 side.Controls.Add(pill);
                 _navPills[i] = pill;
 
                 var btn = new Button
                 {
-                    Text = navLabels[i], Left = 8, Top = y, Width = 166, Height = 38,
+                    Text = navLabels[i], Left = 8, Top = y, Width = 166, Height = 36,
                     TextAlign = ContentAlignment.MiddleLeft, FlatStyle = FlatStyle.Flat,
                     BackColor = SIDE, ForeColor = MUTED, Cursor = Cursors.Hand,
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                    Font = new Font("Segoe UI", 9.3f, FontStyle.Bold)
                 };
                 btn.FlatAppearance.BorderSize = 0;
                 btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(18, 23, 34);
@@ -2683,7 +2864,7 @@ namespace DeskHubApp
             side.Controls.Add(sideCard);
 
             // ==================== AREA DE CONTEUDO (x=182..760, y=0..486) ====================
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < 8; i++)
             {
                 _pages[i] = new Panel { Left = 182, Top = 0, Width = 578, Height = 486, BackColor = BG, Visible = false };
                 Controls.Add(_pages[i]);
@@ -2917,8 +3098,134 @@ namespace DeskHubApp
             cG3.Controls.Add(MakeBtn("Tirar Print/Clip", 188, 78, 166, 34, CARD, Color.Gold, delegate { Task.Run(delegate { _ctx.TakeQuickScreenshot(); }); ShowToast("Screenshot salvo em Imagens\\DeskHub_Clips!", Color.Gold); }));
             cG3.Controls.Add(MakeBtn("Testar Toast BT",  362, 78, 166, 34, Color.FromArgb(20, 62, 110), Color.White, delegate { _ctx.SendTestBtToast(); ShowToast("Toast Bluetooth enviado ao display!", CYAN); }));
 
-            // -------------------- PAGINA 6: SISTEMA & SOBRE --------------------
-            var p5 = _pages[6];
+            // -------------------- PAGINA 6: EDITOR VISUAL TOUCH STREAM DECK (v3.5.1) --------------------
+            var pDeck = _pages[6];
+            pDeck.Controls.Add(new Label { Text = "Editor do Touch Stream Deck (3x2)", Left = 18, Top = 12, Width = 500, Height = 24, Font = new Font("Segoe UI", 13.5f, FontStyle.Bold), ForeColor = Color.White });
+
+            var cDeckPrev = MakeCard(pDeck, 18, 42, 542, 186, "CLIQUE EM UM BOTAO ABAIXO PARA PERSONALIZAR ICONE, COR E ATALHO", Color.Orange);
+            for (int i = 0; i < 6; i++)
+            {
+                int slotIdx = i;
+                int col = i % 3;
+                int row = i / 3;
+                var tile = new Panel
+                {
+                    Left = 14 + col * 174,
+                    Top = 34 + row * 74,
+                    Width = 164,
+                    Height = 66,
+                    BackColor = INPUT,
+                    Cursor = Cursors.Hand
+                };
+                tile.Paint += delegate(object s, PaintEventArgs e)
+                {
+                    PaintDeckPreviewTile(e.Graphics, tile, slotIdx);
+                };
+                tile.Click += delegate { SelectDeckSlot(slotIdx); };
+                cDeckPrev.Controls.Add(tile);
+                _deckTilePanels[i] = tile;
+            }
+
+            var cDeckEdit = MakeCard(pDeck, 18, 236, 542, 238, "", CYAN);
+            _lblDeckSlotHeader = new Label { Text = "EDITANDO BOTAO #1", Left = 14, Top = 10, Width = 340, Height = 18, ForeColor = CYAN, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            cDeckEdit.Controls.Add(_lblDeckSlotHeader);
+
+            cDeckEdit.Controls.Add(new Label { Text = "Texto no botao:", Left = 14, Top = 36, Width = 140, ForeColor = MUTED, Font = new Font("Segoe UI", 8.2f) });
+            _txtDeckLabel = new TextBox { Left = 14, Top = 54, Width = 156, BackColor = INPUT, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle, MaxLength = 12 };
+            _txtDeckLabel.TextChanged += delegate { ApplyDeckEditorToConfig(); };
+            cDeckEdit.Controls.Add(_txtDeckLabel);
+
+            cDeckEdit.Controls.Add(new Label { Text = "Icone:", Left = 182, Top = 36, Width = 160, ForeColor = MUTED, Font = new Font("Segoe UI", 8.2f) });
+            _cmbDeckIcon = new ComboBox { Left = 182, Top = 54, Width = 172, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = INPUT, ForeColor = Color.White };
+            _cmbDeckIcon.Items.AddRange(new object[] {
+                "mic - Microfone", "vol - Alto-falante", "cam - Camera / Clip", "discord - Discord",
+                "spotify - Spotify", "steam - Controle / Jogo", "ytm - Play / YTM", "lock - Cadeado",
+                "moon - Lua / Tela Off", "globe - Navegador / Web", "play - Play / Pause", "next - Proxima",
+                "bolt - Raio / Macro", "folder - Pasta / App", "calc - Ferramenta", "heart - Coracao / Gato"
+            });
+            _cmbDeckIcon.SelectedIndexChanged += delegate { ApplyDeckEditorToConfig(); };
+            cDeckEdit.Controls.Add(_cmbDeckIcon);
+
+            cDeckEdit.Controls.Add(new Label { Text = "Cor:", Left = 366, Top = 36, Width = 150, ForeColor = MUTED, Font = new Font("Segoe UI", 8.2f) });
+            _cmbDeckColor = new ComboBox { Left = 366, Top = 54, Width = 160, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = INPUT, ForeColor = Color.White };
+            _cmbDeckColor.Items.AddRange(new object[] {
+                "cyan - Ciano", "green - Verde", "red - Vermelho", "orange - Laranja",
+                "purple - Roxo", "blue - Azul", "yellow - Amarelo", "pink - Rosa"
+            });
+            _cmbDeckColor.SelectedIndexChanged += delegate { ApplyDeckEditorToConfig(); };
+            cDeckEdit.Controls.Add(_cmbDeckColor);
+
+            cDeckEdit.Controls.Add(new Label { Text = "Acao ao tocar no Display:", Left = 14, Top = 88, Width = 240, ForeColor = MUTED, Font = new Font("Segoe UI", 8.2f) });
+            _cmbDeckAction = new ComboBox { Left = 14, Top = 106, Width = 512, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = INPUT, ForeColor = Color.White };
+            _cmbDeckAction.Items.AddRange(new object[] {
+                "mic_mute | Mutar / Ativar Microfone do PC (Blue Snowball)",
+                "vol_mute | Mutar / Ativar Som Master do Windows",
+                "deck_clip | Tirar Print / Clip (salva em Imagens\\DeskHub_Clips)",
+                "deck_discord | Abrir ou Focar Discord",
+                "deck_lock | Travar PC imediatamente (Win+L)",
+                "deck_screen_off | Apagar Monitor (Modo Economia / Privacidade)",
+                "media_playpause | Play / Pause Musica (Spotify / YouTube Music)",
+                "media_next | Proxima Musica",
+                "media_prev | Musica Anterior",
+                "discord_mute | Mutar Microfone no Discord",
+                "discord_deafen | Ensurdecer (Deafen) no Discord",
+                "open_app | Abrir Programa / Arquivo (.exe) -> preencha Alvo abaixo",
+                "open_url | Abrir Site / Link no Navegador -> preencha Alvo abaixo",
+                "hotkey | Enviar Atalho de Teclado (ex: CTRL+SHIFT+M, WIN+D, F12)",
+                "cat_pet | Fazer Carinho no Gato",
+                "cat_play | Jogar Bolinha pro Gato"
+            });
+            _cmbDeckAction.SelectedIndexChanged += delegate { ApplyDeckEditorToConfig(); UpdateDeckTargetHint(); };
+            cDeckEdit.Controls.Add(_cmbDeckAction);
+
+            _lblDeckTargetHint = new Label { Text = "Alvo (usado para Abrir App, Abrir URL ou Atalho de Teclado):", Left = 14, Top = 138, Width = 440, ForeColor = MUTED, Font = new Font("Segoe UI", 8.2f) };
+            cDeckEdit.Controls.Add(_lblDeckTargetHint);
+            _txtDeckTarget = new TextBox { Left = 14, Top = 156, Width = 418, BackColor = INPUT, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            _txtDeckTarget.TextChanged += delegate { ApplyDeckEditorToConfig(); };
+            cDeckEdit.Controls.Add(_txtDeckTarget);
+
+            _btnDeckBrowse = MakeBtn("Procurar...", 438, 154, 88, 24, CARD, CYAN, delegate
+            {
+                using (var dlg = new OpenFileDialog { Title = "Escolha um programa ou arquivo", Filter = "Programas (*.exe;*.bat;*.lnk)|*.exe;*.bat;*.lnk|Todos os arquivos (*.*)|*.*" })
+                {
+                    if (dlg.ShowDialog() == DialogResult.OK)
+                    {
+                        _txtDeckTarget.Text = dlg.FileName;
+                        if (string.IsNullOrWhiteSpace(_txtDeckLabel.Text) || _txtDeckLabel.Text == "BOTAO")
+                            _txtDeckLabel.Text = Path.GetFileNameWithoutExtension(dlg.FileName).ToUpperInvariant();
+                    }
+                }
+            });
+            cDeckEdit.Controls.Add(_btnDeckBrowse);
+
+            cDeckEdit.Controls.Add(MakeBtn("Salvar & Enviar pro Display", 14, 192, 210, 34, GREEN, Color.Black, delegate
+            {
+                ApplyDeckEditorToConfig();
+                _ctx.SaveConfig();
+                ShowToast("Enviando botoes do Stream Deck ao ESP...", CYAN);
+                Task.Run(delegate
+                {
+                    bool ok = _ctx.SyncDeckToEsp(true);
+                    BeginInvoke(new Action(delegate { ShowToast(ok ? "Stream Deck atualizado na tela do ESP!" : "Salvo no PC (ESP v3.5 sincroniza ao conectar)", ok ? GREEN : Color.Gold); }));
+                });
+            }));
+            cDeckEdit.Controls.Add(MakeBtn("Testar Este Botao", 232, 192, 146, 34, INPUT, CYAN, delegate
+            {
+                ApplyDeckEditorToConfig();
+                Task.Run(delegate { _ctx.ExecuteDeckSlot(_selectedDeckSlot); });
+                ShowToast("Acao do Botao #" + (_selectedDeckSlot + 1) + " disparada!", CYAN);
+            }));
+            cDeckEdit.Controls.Add(MakeBtn("Restaurar Padrao", 386, 192, 140, 34, CARD, MUTED, delegate
+            {
+                _ctx.Config.deckButtons = AppConfig.CreateDefaultDeck();
+                _ctx.SaveConfig();
+                SelectDeckSlot(_selectedDeckSlot);
+                RefreshDeckTiles();
+                ShowToast("Botoes padrao restaurados!", Color.Gold);
+            }));
+
+            // -------------------- PAGINA 7: SISTEMA & SOBRE --------------------
+            var p5 = _pages[7];
             p5.Controls.Add(new Label { Text = "Sistema, Recursos & Atalhos", Left = 18, Top = 14, Width = 440, Height = 26, Font = new Font("Segoe UI", 14f, FontStyle.Bold), ForeColor = Color.White });
 
             var cSys1 = MakeCard(p5, 18, 48, 542, 148, "MODULOS & INICIALIZACAO DO WINDOWS", CYAN);
@@ -2938,7 +3245,7 @@ namespace DeskHubApp
                 Left = 14, Top = 34, Width = 514, Height = 78, ForeColor = Color.LightGray, Font = new Font("Consolas", 8.8f)
             });
 
-            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.0 — ARQUIVOS & INSTALACAO", MUTED);
+            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.1 — ARQUIVOS & INSTALACAO", MUTED);
             cSys3.Controls.Add(new Label { Text = "Configuracoes: " + _ctx.ConfigPath + "\nInstalacao: " + _ctx.BaseDir, Left = 14, Top = 32, Width = 514, Height = 36, ForeColor = MUTED, Font = new Font("Segoe UI", 8f) });
             cSys3.Controls.Add(MakeBtn("Abrir Pasta Config", 14, 78, 166, 32, INPUT, CYAN, delegate { try { Process.Start("explorer.exe", Path.GetDirectoryName(_ctx.ConfigPath)); } catch { } }));
             cSys3.Controls.Add(MakeBtn("Abrir Pasta do App", 188, 78, 166, 32, INPUT, Color.White, delegate { try { Process.Start("explorer.exe", _ctx.BaseDir); } catch { } }));
@@ -3056,7 +3363,146 @@ namespace DeskHubApp
             _lblSpStatus.Text = "Status: " + _ctx.SpotifyApi.LastStatus;
             _lblSteamStatus.Text = "Status: " + _ctx.SteamApi.LastStatus;
             if (_ctx.DiscordRpc.IsAuthenticated) { _lblDcStatus.Text = "Discord RPC Conectado (Call, Fone e Avatares ativos!)"; _lblDcStatus.ForeColor = GREEN; }
+            SelectDeckSlot(_selectedDeckSlot);
+            RefreshDeckTiles();
             UpdateLiveTelemetryUi();
+        }
+
+        private Color DeckColorByKey(string key)
+        {
+            if (key == "green")  return GREEN;
+            if (key == "red")    return Color.FromArgb(255, 46, 76);
+            if (key == "orange") return Color.FromArgb(255, 140, 0);
+            if (key == "purple") return DISCORD;
+            if (key == "blue")   return STEAM;
+            if (key == "yellow") return Color.Gold;
+            if (key == "pink")   return Color.FromArgb(255, 107, 157);
+            return CYAN;
+        }
+
+        private string DeckIconGlyph(string ic)
+        {
+            if (ic == "mic")     return "MIC";
+            if (ic == "vol")     return "VOL";
+            if (ic == "cam")     return "CAM";
+            if (ic == "discord") return "DSC";
+            if (ic == "spotify") return "SPT";
+            if (ic == "steam")   return "PAD";
+            if (ic == "ytm")     return "YTM";
+            if (ic == "lock")    return "LCK";
+            if (ic == "moon")    return "OFF";
+            if (ic == "globe")   return "WEB";
+            if (ic == "play")    return "PLY";
+            if (ic == "next")    return "NXT";
+            if (ic == "bolt")    return "ACT";
+            if (ic == "folder")  return "APP";
+            if (ic == "calc")    return "CAL";
+            if (ic == "heart")   return "CAT";
+            return "BTN";
+        }
+
+        private void PaintDeckPreviewTile(Graphics g, Panel tile, int idx)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var btns = _ctx.Config.deckButtons;
+            var b = (btns != null && idx < btns.Count) ? btns[idx] : new DeckButtonConfig();
+            Color ac = DeckColorByKey(b.color);
+            bool sel = (idx == _selectedDeckSlot);
+
+            using (var brBg = new SolidBrush(sel ? Color.FromArgb(26, 33, 48) : INPUT))
+                g.FillRectangle(brBg, 0, 0, tile.Width, tile.Height);
+            using (var pen = new Pen(sel ? Color.White : ac, sel ? 2.2f : 1.4f))
+                g.DrawRectangle(pen, 1, 1, tile.Width - 3, tile.Height - 3);
+            using (var brTop = new SolidBrush(ac))
+                g.FillRectangle(brTop, 2, 2, tile.Width - 4, 3);
+
+            // Badge icone circular a esquerda
+            using (var brIc = new SolidBrush(Color.FromArgb(42, ac)))
+                g.FillEllipse(brIc, 10, 16, 34, 34);
+            using (var penIc = new Pen(ac, 1.5f))
+                g.DrawEllipse(penIc, 10, 16, 34, 34);
+            using (var fIc = new Font("Consolas", 8f, FontStyle.Bold))
+            using (var brTxt = new SolidBrush(ac))
+            {
+                string gl = DeckIconGlyph(b.icon);
+                SizeF sz = g.MeasureString(gl, fIc);
+                g.DrawString(gl, fIc, brTxt, 10 + (34 - sz.Width) / 2f, 16 + (34 - sz.Height) / 2f);
+            }
+
+            using (var fLbl = new Font("Segoe UI", 9.5f, FontStyle.Bold))
+            using (var brW = new SolidBrush(Color.White))
+                g.DrawString(string.IsNullOrEmpty(b.label) ? ("BOTAO " + (idx + 1)) : b.label, fLbl, brW, 52, 16);
+
+            using (var fSub = new Font("Segoe UI", 7.6f))
+            using (var brM = new SolidBrush(MUTED))
+                g.DrawString("#" + (idx + 1) + " · " + (b.action ?? ""), fSub, brM, 52, 37);
+        }
+
+        private void RefreshDeckTiles()
+        {
+            for (int i = 0; i < 6; i++)
+                if (_deckTilePanels[i] != null) _deckTilePanels[i].Invalidate();
+        }
+
+        private void SelectDeckSlot(int idx)
+        {
+            if (_ctx.Config.deckButtons == null || _ctx.Config.deckButtons.Count != 6)
+                _ctx.Config.deckButtons = AppConfig.CreateDefaultDeck();
+            _selectedDeckSlot = Math.Max(0, Math.Min(5, idx));
+            var b = _ctx.Config.deckButtons[_selectedDeckSlot];
+            _deckUiLoading = true;
+            try
+            {
+                _lblDeckSlotHeader.Text = "EDITANDO BOTAO #" + (_selectedDeckSlot + 1) + " (LINHA " + ((_selectedDeckSlot / 3) + 1) + ", COLUNA " + ((_selectedDeckSlot % 3) + 1) + ")";
+                _txtDeckLabel.Text = b.label ?? "";
+                _txtDeckTarget.Text = b.target ?? "";
+
+                SelectComboPrefix(_cmbDeckIcon, (b.icon ?? "bolt") + " ");
+                SelectComboPrefix(_cmbDeckColor, (b.color ?? "cyan") + " ");
+                SelectComboPrefix(_cmbDeckAction, (b.action ?? "mic_mute") + " ");
+            }
+            finally { _deckUiLoading = false; }
+            UpdateDeckTargetHint();
+            RefreshDeckTiles();
+        }
+
+        private void SelectComboPrefix(ComboBox cmb, string prefix)
+        {
+            for (int i = 0; i < cmb.Items.Count; i++)
+            {
+                if (cmb.Items[i].ToString().StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    cmb.SelectedIndex = i; return;
+                }
+            }
+            if (cmb.Items.Count > 0) cmb.SelectedIndex = 0;
+        }
+
+        private void UpdateDeckTargetHint()
+        {
+            if (_cmbDeckAction == null || _cmbDeckAction.SelectedItem == null) return;
+            string act = _cmbDeckAction.SelectedItem.ToString().Split('|')[0].Trim();
+            bool needsTarget = (act == "open_app" || act == "open_url" || act == "hotkey");
+            _txtDeckTarget.Enabled = needsTarget;
+            _btnDeckBrowse.Enabled = (act == "open_app");
+            if (act == "open_app") _lblDeckTargetHint.Text = "Caminho do Programa / Arquivo (.exe) — clique em Procurar ou digite (ex: calc.exe):";
+            else if (act == "open_url") _lblDeckTargetHint.Text = "Endereco do Site / URL (ex: https://music.youtube.com):";
+            else if (act == "hotkey") _lblDeckTargetHint.Text = "Combinacao de Teclas (ex: CTRL+SHIFT+M, WIN+D, ALT+F4, F12):";
+            else _lblDeckTargetHint.Text = "Alvo (nao necessario para esta acao pronta):";
+        }
+
+        private void ApplyDeckEditorToConfig()
+        {
+            if (_deckUiLoading) return;
+            if (_ctx.Config.deckButtons == null || _ctx.Config.deckButtons.Count != 6)
+                _ctx.Config.deckButtons = AppConfig.CreateDefaultDeck();
+            var b = _ctx.Config.deckButtons[_selectedDeckSlot];
+            b.label = (_txtDeckLabel.Text ?? "").Trim();
+            if (_cmbDeckIcon.SelectedItem != null) b.icon = _cmbDeckIcon.SelectedItem.ToString().Split(' ')[0].Trim();
+            if (_cmbDeckColor.SelectedItem != null) b.color = _cmbDeckColor.SelectedItem.ToString().Split(' ')[0].Trim();
+            if (_cmbDeckAction.SelectedItem != null) b.action = _cmbDeckAction.SelectedItem.ToString().Split('|')[0].Trim();
+            b.target = (_txtDeckTarget.Text ?? "").Trim();
+            RefreshDeckTiles();
         }
     }
 }
