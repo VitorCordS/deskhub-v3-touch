@@ -157,6 +157,10 @@ enum ActiveScreen {
   SCR_DISCORD,
   SCR_GAME,
   SCR_SYS,
+  SCR_GEAR,
+  SCR_DECK,
+  SCR_AUDIO,
+  SCR_RADAR,
   SCR_POMODORO,
   SCR_GALLERY,
   SCR_MENU,
@@ -170,6 +174,10 @@ enum ActiveScreen {
 enum ViewOverride {
   VIEW_AUTO = 0,
   VIEW_SYS,
+  VIEW_GEAR,
+  VIEW_DECK,
+  VIEW_AUDIO,
+  VIEW_RADAR,
   VIEW_CLOCK,
   VIEW_MUSIC,
   VIEW_DISCORD,
@@ -265,6 +273,39 @@ struct PomodoroState {
   int lastRingDeg = -1;
 };
 
+struct GearState {
+  bool valid = false;
+  bool btOn = false;
+  bool prevBtOn = false;
+  bool hasPrevBt = false;
+  String btName = "Fone BT";
+  int btBat = -1;
+  bool micMuted = false;
+  String micName = "Microfone";
+  String outName = "Alto-falantes";
+  int vol = 50;
+  bool volMuted = false;
+  bool mOn = false;
+  String mName = "8BitDo Mouse";
+  int mBat = -1;
+  String mInfo = "2.4G";
+  bool kOn = false;
+  String kName = "8BitDo Teclado";
+  int kBat = -1;
+  String kInfo = "2.4G";
+  bool cOn = false;
+  String cName = "8BitDo Controle";
+  int cBat = -1;
+  String cInfo = "XInput";
+  String usd = "--";
+  String usdPct = "0.0%";
+  String btc = "--";
+  String btcPct = "0.0%";
+  String netDown = "0.0M";
+  String netUp = "0.0M";
+  unsigned long lastUpdateMs = 0;
+};
+
 TrackState track;
 DiscordState discord;
 GameState game;
@@ -272,6 +313,7 @@ NotifyState notify;
 SysStatsState sysStats;
 PomodoroState pomo;
 VolumeHudState volHud;
+GearState gear;
 
 ActiveScreen currentScreen = SCR_CLOCK;
 ViewOverride viewOverride = VIEW_AUTO;
@@ -306,6 +348,12 @@ bool needPomoRedraw   = false;
 bool needGalleryDraw  = false;
 bool needVolDraw      = false;
 bool needWifiUiRedraw = false;
+bool needGearRedraw   = false;
+bool needDeckRedraw   = false;
+bool needAudioRedraw  = false;
+bool needRadarRedraw  = false;
+bool needBadgeRedraw  = false;
+unsigned long lastAudioDragCmdMs = 0;
 
 // ======================== Estado do Cartao SD (Cache de Capas + Galeria + Config) ========================
 bool sdReady = false;
@@ -854,6 +902,8 @@ uint16_t colorForApp(const String& app) {
   if (app == "discord")  return COL_DISCORD;
   if (app == "steam" || app == "game") return COL_STEAM;
   if (app == "whatsapp") return COL_WHATSAPP;
+  if (app == "bt")       return 0x1DDF; // Azul Bluetooth brilhante
+  if (app == "deck")     return COL_POMO;
   if (app == "pc")       return COL_CYAN;
   return COL_TEXT;
 }
@@ -888,6 +938,13 @@ void drawAppLogo(const String& app, int16_t cx, int16_t cy, int16_t r = 9) {
     tft.drawPixel(cx - 3, cy, COL_STEAM);
     tft.drawPixel(cx + 2, cy - 1, COL_STEAM);
     tft.drawPixel(cx + 4, cy + 1, COL_STEAM);
+  } else if (app == "bt") {
+    tft.fillCircle(cx, cy, r, 0x1DDF);
+    // Arco de fone de ouvido em branco
+    tft.drawCircle(cx, cy, r - 4, COL_TEXT);
+    tft.fillRect(cx - r + 2, cy + 1, (r - 2) * 2, r - 2, 0x1DDF);
+    tft.fillRoundRect(cx - (r - 3), cy - 1, 3, 6, 1, COL_TEXT);
+    tft.fillRoundRect(cx + (r - 5), cy - 1, 3, 6, 1, COL_TEXT);
   } else if (app == "whatsapp") {
     tft.fillCircle(cx, cy, r, COL_WHATSAPP);
     tft.drawCircle(cx, cy, r - 3, COL_TEXT);
@@ -1804,28 +1861,344 @@ void renderGalleryScreen() {
   tft.print(idxBuf);
 }
 
-// ======================== Tela Menu Rapido (Swipe Down — 8 Botoes) ========================
-void renderQuickMenuScreen() {
+// ======================== Mini Icones Globais: Fone Bluetooth + Mic Mute (v3.5) ========================
+void drawMiniBtHeadphone(int16_t x, int16_t y, uint16_t col) {
+  // Icone 11x10 nitido de fone de ouvido Bluetooth
+  tft.drawFastHLine(x + 3, y,     5, col);
+  tft.drawPixel(x + 2, y + 1, col); tft.drawPixel(x + 8, y + 1, col);
+  tft.drawFastVLine(x + 1, y + 2, 4, col);
+  tft.drawFastVLine(x + 9, y + 2, 4, col);
+  tft.fillRect(x,     y + 5, 3, 5, col);
+  tft.fillRect(x + 8, y + 5, 3, 5, col);
+}
+
+void drawMiniMicMuted(int16_t x, int16_t y, uint16_t col) {
+  // Icone 9x10 de microfone riscado
+  tft.fillRoundRect(x + 3, y, 3, 5, 1, col);
+  tft.drawFastHLine(x + 2, y + 6, 5, col);
+  tft.drawFastVLine(x + 4, y + 7, 2, col);
+  tft.drawFastHLine(x + 2, y + 9, 5, col);
+  tft.drawLine(x, y + 9, x + 8, y + 1, COL_TEXT);
+}
+
+void drawGlobalTopBadges(int16_t rightX, int16_t y, uint16_t bgCol) {
+  // Limpa area compacta de badges no canto superior direito (58x13 px)
+  tft.fillRect(rightX - 58, y - 1, 58, 13, bgCol);
+  int16_t curX = rightX - 2;
+  if (gear.btOn) {
+    uint16_t btCol = (gear.btBat >= 0 && gear.btBat <= 20) ? COL_ACCENT : 0x1DDF;
+    if (gear.btBat >= 0) {
+      String bStr = String(gear.btBat) + "%";
+      int16_t tw = bStr.length() * 6;
+      curX -= tw;
+      tft.setTextSize(1);
+      tft.setTextColor(btCol, bgCol);
+      tft.setCursor(curX, y + 2);
+      tft.print(bStr);
+      curX -= 13;
+    } else {
+      curX -= 12;
+    }
+    drawMiniBtHeadphone(curX, y, btCol);
+    curX -= 5;
+  }
+  if (gear.micMuted) {
+    curX -= 10;
+    drawMiniMicMuted(curX, y, COL_ACCENT);
+  }
+}
+
+void drawClockGearBadgeArea() {
+  // Area dedicada no lado direito da barra de clima (x=254..316, y=64..104)
+  tft.fillRect(254, 64, 64, 42, COL_BG);
+  if (!gear.btOn && !gear.micMuted) return;
+  if (gear.btOn) {
+    uint16_t btCol = (gear.btBat >= 0 && gear.btBat <= 20) ? COL_ACCENT : 0x1DDF;
+    tft.fillRoundRect(256, 66, 60, 20, 5, COL_CARD);
+    tft.drawRoundRect(256, 66, 60, 20, 5, btCol);
+    drawMiniBtHeadphone(261, 71, btCol);
+    tft.setTextSize(1);
+    tft.setTextColor(COL_TEXT, COL_CARD);
+    tft.setCursor(276, 73);
+    if (gear.btBat >= 0) tft.print(String(gear.btBat) + "%");
+    else tft.print("BT ON");
+  }
+  if (gear.micMuted) {
+    int16_t my = gear.btOn ? 89 : 74;
+    tft.fillRoundRect(256, my, 60, 15, 4, 0x3800);
+    tft.drawRoundRect(256, my, 60, 15, 4, COL_ACCENT);
+    drawMiniMicMuted(261, my + 2, COL_ACCENT);
+    tft.setTextSize(1);
+    tft.setTextColor(COL_TEXT, 0x3800);
+    tft.setCursor(274, my + 4);
+    tft.print("MUTE");
+  }
+}
+
+// ======================== Tela Hub de Perifericos 8BitDo + Bluetooth (SCR_GEAR) ========================
+void drawBatteryBarMini(int16_t x, int16_t y, int16_t w, int16_t h, int pct, bool online, uint16_t accent) {
+  tft.fillRoundRect(x, y, w, h, 3, COL_BAR_BG);
+  if (!online) return;
+  if (pct < 0) {
+    // Online sem leitura de % -> barra elegante pulsante/solida
+    tft.fillRoundRect(x, y, w, h, 3, accent);
+    return;
+  }
+  int16_t fillW = constrain(w * pct / 100, 3, w);
+  uint16_t col = (pct <= 20) ? COL_ACCENT : ((pct <= 45) ? COL_SUN : COL_SPOTIFY);
+  tft.fillRoundRect(x, y, fillW, h, 3, col);
+}
+
+void drawGearCard(int16_t x, int16_t y, int16_t w, int16_t h, const char* kind,
+                  const String& name, bool online, int bat, const String& info, uint16_t accent) {
+  uint16_t border = online ? accent : COL_FRAME;
+  tft.fillRoundRect(x, y, w, h, 7, COL_CARD);
+  tft.drawRoundRect(x, y, w, h, 7, border);
+
+  // Icone vetorial compacto
+  uint16_t ic = online ? accent : COL_TIME;
+  if (strcmp(kind, "mouse") == 0) {
+    tft.drawRoundRect(x + 10, y + 10, 12, 18, 5, ic);
+    tft.drawFastVLine(x + 16, y + 11, 6, ic);
+    tft.drawFastHLine(x + 10, y + 17, 12, ic);
+  } else if (strcmp(kind, "kb") == 0) {
+    tft.drawRoundRect(x + 8, y + 12, 18, 12, 2, ic);
+    for (int i = 0; i < 4; i++) tft.fillRect(x + 10 + i * 4, y + 15, 2, 2, ic);
+    tft.fillRect(x + 11, y + 19, 12, 2, ic);
+  } else if (strcmp(kind, "pad") == 0) {
+    tft.fillRoundRect(x + 8, y + 13, 18, 10, 4, ic);
+    tft.drawPixel(x + 12, y + 18, COL_CARD);
+    tft.drawPixel(x + 21, y + 16, COL_CARD);
+    tft.drawPixel(x + 23, y + 19, COL_CARD);
+  } else {
+    drawMiniBtHeadphone(x + 11, y + 13, ic);
+  }
+
+  // Titulo + Badge Online/Off
+  tft.setTextSize(1);
+  tft.setTextColor(online ? COL_TEXT : COL_MUTED, COL_CARD);
+  String nm = name;
+  if (nm.length() > 15) nm = nm.substring(0, 15);
+  tft.setCursor(x + 30, y + 10);
+  tft.print(nm);
+
+  tft.setTextColor(online ? accent : COL_TIME, COL_CARD);
+  tft.setCursor(x + 30, y + 22);
+  if (online) {
+    String sub = info.length() > 0 ? info : String("ONLINE");
+    if (sub.length() > 14) sub = sub.substring(0, 14);
+    tft.print(sub);
+  } else {
+    tft.print("Desconectado");
+  }
+
+  // Bateria % + Barra
+  tft.setTextColor(online ? COL_TEXT : COL_TIME, COL_CARD);
+  tft.setCursor(x + 10, y + 40);
+  if (!online) tft.print("OFFLINE");
+  else if (bat >= 0) tft.print("BAT " + String(bat) + "%");
+  else tft.print("2.4G ATIVO");
+
+  drawBatteryBarMini(x + 10, y + 53, w - 20, 8, bat, online, accent);
+}
+
+void renderGearScreen() {
   tft.fillScreen(COL_BG);
-  tft.fillRect(0, 0, SCREEN_W, 4, COL_CYAN);
+  tft.fillRect(0, 0, SCREEN_W, 3, COL_CYAN);
   tft.setTextSize(2);
   tft.setTextColor(COL_TEXT, COL_BG);
-  tft.setCursor(14, 12);
-  tft.print("MENU RAPIDO");
+  tft.setCursor(10, 8);
+  tft.print("PERIFERICOS");
+  drawGlobalTopBadges(314, 10, COL_BG);
+
+  drawGearCard(10,  34, 146, 70, "mouse", gear.mName, gear.mOn, gear.mBat, gear.mInfo, COL_CYAN);
+  drawGearCard(164, 34, 146, 70, "kb",    gear.kName, gear.kOn, gear.kBat, gear.kInfo, COL_SUN);
+  drawGearCard(10,  110, 146, 70, "pad",  gear.cName, gear.cOn, gear.cBat, gear.cInfo, COL_SPOTIFY);
+  drawGearCard(164, 110, 146, 70, "bt",   gear.btName, gear.btOn, gear.btBat, gear.btOn ? "BT Audio" : "", 0x1DDF);
+
+  // Barra inferior Touch interativa: Mute Microfone + Voltar Auto
+  uint16_t micBg = gear.micMuted ? 0x5800 : COL_CARD;
+  uint16_t micBd = gear.micMuted ? COL_ACCENT : COL_SPOTIFY;
+  String micTxt = String("MIC: ") + (gear.micMuted ? "MUTADO (TOQUE)" : "ATIVO (MUTAR)");
+  drawTouchButton(10, 188, 224, 36, micTxt.c_str(), micBg, micBd, COL_TEXT, 1);
+  drawTouchButton(240, 188, 70, 36, "DECK >", COL_CARD, COL_POMO, COL_POMO, 1);
+  drawSwipeIndicator(2, 6);
+}
+
+// ======================== Tela Touch Stream Deck (SCR_DECK — 6 Macros 3x2) ========================
+void renderDeckScreen() {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, SCREEN_W, 3, COL_POMO);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(10, 8);
+  tft.print("STREAM DECK");
+  drawGlobalTopBadges(314, 10, COL_BG);
+
+  // Linha 1 (y=38, h=82)
+  uint16_t micBg = gear.micMuted ? 0x6000 : COL_CARD;
+  uint16_t micBd = gear.micMuted ? COL_ACCENT : COL_SPOTIFY;
+  drawTouchButton(10,  38, 96, 82, gear.micMuted ? "MIC OFF" : "MIC ON",   micBg, micBd, gear.micMuted ? COL_ACCENT : COL_SPOTIFY, 1);
+
+  uint16_t volBg = gear.volMuted ? 0x6000 : COL_CARD;
+  uint16_t volBd = gear.volMuted ? COL_ACCENT : COL_CYAN;
+  drawTouchButton(112, 38, 96, 82, gear.volMuted ? "SOM OFF" : "SOM MUTE", volBg, volBd, gear.volMuted ? COL_ACCENT : COL_CYAN, 1);
+
+  drawTouchButton(214, 38, 96, 82, "PRINT/CLIP", COL_CARD, COL_SUN, COL_SUN, 1);
+
+  // Linha 2 (y=128, h=82)
+  drawTouchButton(10,  128, 96, 82, "DISCORD",    COL_CARD, COL_DISCORD, COL_DISCORD2, 1);
+  drawTouchButton(112, 128, 96, 82, "TRAVAR PC",  COL_CARD, COL_POMO,    COL_POMO,     1);
+  drawTouchButton(214, 128, 96, 82, "TELA OFF",   COL_CARD, COL_STEAM,   COL_STEAM,    1);
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_TIME, COL_BG);
+  tft.setCursor(12, 218);
+  tft.print("Toque no botao para acionar no Windows");
+  drawSwipeIndicator(3, 6);
+}
+
+// ======================== Tela Mixer de Audio Touch (SCR_AUDIO — Slider Arrastavel!) ========================
+void drawAudioSliderOnly() {
+  int v = gear.volMuted ? 0 : constrain(gear.vol, 0, 100);
+  uint16_t ac = gear.volMuted ? COL_ACCENT : (gear.btOn ? 0x1DDF : COL_CYAN);
+
+  tft.fillRect(16, 52, 288, 22, COL_BG);
+  tft.setTextSize(2);
+  tft.setTextColor(ac, COL_BG);
+  tft.setCursor(18, 54);
+  tft.print(gear.volMuted ? "MUTADO" : (String(v) + "%"));
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_MUTED, COL_BG);
+  tft.setCursor(116, 59);
+  tft.print("Arraste ou toque na barra");
+
+  // Trilho Touch gigante (x=18..302, y=80..114)
+  tft.fillRoundRect(18, 82, 284, 28, 8, COL_BAR_BG);
+  tft.drawRoundRect(18, 82, 284, 28, 8, COL_FRAME);
+  int16_t fw = constrain(280 * v / 100, 0, 280);
+  if (fw > 4) tft.fillRoundRect(20, 84, fw, 24, 6, ac);
+  int16_t knobX = constrain(20 + fw, 28, 292);
+  tft.fillCircle(knobX, 96, 11, COL_TEXT);
+  tft.fillCircle(knobX, 96, 6, ac);
+}
+
+void renderAudioMixerScreen() {
+  tft.fillScreen(COL_BG);
+  uint16_t ac = gear.btOn ? 0x1DDF : COL_CYAN;
+  tft.fillRect(0, 0, SCREEN_W, 3, ac);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(10, 8);
+  tft.print("AUDIO MIXER");
+  drawGlobalTopBadges(314, 10, COL_BG);
+
+  // Saida ativa
+  tft.setTextSize(1);
+  tft.setTextColor(ac, COL_BG);
+  tft.setCursor(14, 34);
+  String outLbl = String("SAIDA: ") + (gear.outName.length() > 0 ? gear.outName : String("Padrao"));
+  if (outLbl.length() > 42) outLbl = outLbl.substring(0, 42);
+  tft.print(outLbl);
+
+  drawAudioSliderOnly();
+
+  // Controles de Volume + Mic (y=124, h=42)
+  drawTouchButton(14,  124, 68, 42, "-10%",    COL_CARD, COL_FRAME, COL_TEXT, 1);
+  drawTouchButton(88,  124, 72, 42, gear.volMuted ? "UNMUTE" : "MUTE", gear.volMuted ? 0x5800 : COL_CARD, gear.volMuted ? COL_ACCENT : COL_CYAN, COL_TEXT, 1);
+  drawTouchButton(166, 124, 68, 42, "+10%",    COL_CARD, COL_FRAME, COL_TEXT, 1);
+  drawTouchButton(240, 124, 66, 42, gear.micMuted ? "MIC OFF" : "MIC ON", gear.micMuted ? 0x5800 : COL_CARD, gear.micMuted ? COL_ACCENT : COL_SPOTIFY, COL_TEXT, 1);
+
+  // Controles de Midia rapidos (y=176, h=42)
+  drawTouchButton(14,  176, 92, 42, "<< PREV", COL_CARD, COL_FRAME, COL_TEXT, 1);
+  drawTouchButton(112, 176, 96, 42, "PLAY/PAU",COL_CARD, COL_SPOTIFY, COL_SPOTIFY, 1);
+  drawTouchButton(214, 176, 92, 42, "NEXT >>", COL_CARD, COL_FRAME, COL_TEXT, 1);
+  drawSwipeIndicator(4, 6);
+}
+
+// ======================== Tela Radar Financeiro & Rede (SCR_RADAR) ========================
+void renderRadarScreen() {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, SCREEN_W, 3, COL_SPOTIFY);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(10, 8);
+  tft.print("RADAR & REDE");
+  drawGlobalTopBadges(314, 10, COL_BG);
+
+  // Card USD/BRL
+  bool usdNeg = gear.usdPct.startsWith("-");
+  uint16_t usdCol = usdNeg ? COL_ACCENT : COL_SPOTIFY;
+  tft.fillRoundRect(10, 34, 146, 68, 7, COL_CARD);
+  tft.drawRoundRect(10, 34, 146, 68, 7, usdCol);
+  tft.setTextSize(1); tft.setTextColor(COL_MUTED, COL_CARD);
+  tft.setCursor(18, 42); tft.print("DOLAR (USD/BRL)");
+  tft.setTextSize(2); tft.setTextColor(COL_TEXT, COL_CARD);
+  tft.setCursor(18, 58); tft.print("R$ " + gear.usd);
+  tft.setTextSize(1); tft.setTextColor(usdCol, COL_CARD);
+  tft.setCursor(18, 84); tft.print("24h: " + gear.usdPct);
+
+  // Card BTC/BRL
+  bool btcNeg = gear.btcPct.startsWith("-");
+  uint16_t btcCol = btcNeg ? COL_ACCENT : COL_SUN;
+  tft.fillRoundRect(164, 34, 146, 68, 7, COL_CARD);
+  tft.drawRoundRect(164, 34, 146, 68, 7, btcCol);
+  tft.setTextSize(1); tft.setTextColor(COL_MUTED, COL_CARD);
+  tft.setCursor(172, 42); tft.print("BITCOIN (BTC)");
+  tft.setTextSize(2); tft.setTextColor(COL_TEXT, COL_CARD);
+  tft.setCursor(172, 58); tft.print("R$ " + gear.btc);
+  tft.setTextSize(1); tft.setTextColor(btcCol, COL_CARD);
+  tft.setCursor(172, 84); tft.print("24h: " + gear.btcPct);
+
+  // Card Rede & Wi-Fi ESP
+  tft.fillRoundRect(10, 110, 300, 68, 7, COL_CARD);
+  tft.drawRoundRect(10, 110, 300, 68, 7, COL_CYAN);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_CYAN, COL_CARD);
+  tft.setCursor(20, 118); tft.print("TRAFEGO PC:  DOWN " + gear.netDown + "   |   UP " + gear.netUp);
+  tft.setTextColor(COL_TEXT, COL_CARD);
+  tft.setCursor(20, 136); tft.print("ESP IP: " + WiFi.localIP().toString() + "   RSSI: " + String(WiFi.RSSI()) + " dBm");
+  tft.setTextColor(COL_MUTED, COL_CARD);
+  unsigned long upMin = millis() / 60000UL;
+  tft.setCursor(20, 154); tft.print("Uptime: " + String(upMin) + " min  |  Recon: " + String(dhWifiReconnectCount) + "  |  v3.5.0");
+
+  // Botoes rapidos no rodape
+  drawTouchButton(10,  188, 146, 36, touchCal.invertColors ? "COR: INVERT" : "COR: NORMAL", COL_CARD, COL_SUN, COL_SUN, 1);
+  drawTouchButton(164, 188, 146, 36, "WI-FI SETUP", COL_CARD, COL_CYAN, COL_CYAN, 1);
+  drawSwipeIndicator(5, 6);
+}
+
+// ======================== Tela Menu Rapido (Swipe Down — Grid 3x3 + Utilidades v3.5) ========================
+void renderQuickMenuScreen() {
+  tft.fillScreen(COL_BG);
+  tft.fillRect(0, 0, SCREEN_W, 3, COL_CYAN);
+  tft.setTextSize(2);
+  tft.setTextColor(COL_TEXT, COL_BG);
+  tft.setCursor(10, 8);
+  tft.print("DESKHUB v3.5");
   tft.setTextSize(1);
   tft.setTextColor(sdReady ? COL_SPOTIFY : COL_MUTED, COL_BG);
-  tft.setCursor(184, 16);
+  tft.setCursor(190, 13);
   String info = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Sem Wi-Fi");
   tft.print(info);
 
-  drawTouchButton(12,  44, 142, 40, "AUTO (PRIOR.)", COL_CARD, COL_CYAN,     COL_CYAN,    1);
-  drawTouchButton(166, 44, 142, 40, "MONITOR PC",    COL_CARD, COL_SPOTIFY,  COL_SPOTIFY, 1);
-  drawTouchButton(12,  90, 142, 40, "RELOGIO + GATO",COL_CARD, COL_SUN,      COL_SUN,     1);
-  drawTouchButton(166, 90, 142, 40, "POMODORO",      COL_CARD, COL_POMO,     COL_POMO,    1);
-  drawTouchButton(12,  136, 142, 40, "GALERIA SD",   COL_CARD, COL_STEAM,    COL_STEAM,   1);
-  drawTouchButton(166, 136, 142, 40, "WI-FI SETUP",  COL_CARD, COL_SPOTIFY,  COL_TEXT,    1);
-  drawTouchButton(12,  182, 142, 40, "CALIBRAR",     COL_CARD, COL_DISCORD,  COL_DISCORD2,1);
-  drawTouchButton(166, 182, 142, 40, "FECHAR MENU",  COL_CARD, COL_FRAME,    COL_MUTED,   1);
+  // Linha 1
+  drawTouchButton(10,  34, 96, 48, "AUTO",        COL_CARD, COL_CYAN,     COL_CYAN,    1);
+  drawTouchButton(112, 34, 96, 48, "PERIFERICOS", COL_CARD, 0x1DDF,       0x1DDF,      1);
+  drawTouchButton(214, 34, 96, 48, "STREAM DECK", COL_CARD, COL_POMO,     COL_POMO,    1);
+  // Linha 2
+  drawTouchButton(10,  88, 96, 48, "AUDIO MIXER", COL_CARD, COL_DISCORD,  COL_DISCORD2,1);
+  drawTouchButton(112, 88, 96, 48, "MONITOR PC",  COL_CARD, COL_SPOTIFY,  COL_SPOTIFY, 1);
+  drawTouchButton(214, 88, 96, 48, "RADAR / NET", COL_CARD, COL_SUN,      COL_SUN,     1);
+  // Linha 3
+  drawTouchButton(10,  142, 96, 48, "RELOGIO",    COL_CARD, COL_TEXT,     COL_TEXT,    1);
+  drawTouchButton(112, 142, 96, 48, "POMODORO",   COL_CARD, COL_ACCENT,   COL_ACCENT,  1);
+  drawTouchButton(214, 142, 96, 48, "GALERIA SD", COL_CARD, COL_STEAM,    COL_STEAM,   1);
+  // Rodape utilitario
+  drawTouchButton(10,  198, 96, 34, "WI-FI",      COL_CARD, COL_SPOTIFY,  COL_TEXT,    1);
+  drawTouchButton(112, 198, 96, 34, "CALIBRAR",   COL_CARD, COL_DISCORD,  COL_DISCORD2,1);
+  drawTouchButton(214, 198, 96, 34, "FECHAR",     COL_CARD, COL_FRAME,    COL_MUTED,   1);
 }
 
 // ======================== Tela Touch Wi-Fi Scanner + Teclado QWERTY (320x240) ========================
@@ -2162,6 +2535,7 @@ void drawDateAndWeatherBar() {
   tft.print("C");
 
   tft.drawFastHLine(12, 108, 296, 0x18E4);
+  drawClockGearBadgeArea();
 }
 
 void drawClockDigits(bool forceRedraw) {
@@ -2653,6 +3027,10 @@ ActiveScreen computeDesiredScreen(unsigned long now) {
   }
   switch (viewOverride) {
     case VIEW_SYS:      return SCR_SYS;
+    case VIEW_GEAR:     return SCR_GEAR;
+    case VIEW_DECK:     return SCR_DECK;
+    case VIEW_AUDIO:    return SCR_AUDIO;
+    case VIEW_RADAR:    return SCR_RADAR;
     case VIEW_CLOCK:    return SCR_CLOCK;
     case VIEW_POMODORO: return SCR_POMODORO;
     case VIEW_GALLERY:  return SCR_GALLERY;
@@ -2665,12 +3043,16 @@ ActiveScreen computeDesiredScreen(unsigned long now) {
 }
 
 void cycleView(unsigned long now, int dir) {
-  ViewOverride ring[7];
+  ViewOverride ring[11];
   int count = 0;
   if (isMusicPriorityActive(now)) ring[count++] = VIEW_MUSIC;
   if (isDiscordActive(now))       ring[count++] = VIEW_DISCORD;
   if (isGameActive(now))          ring[count++] = VIEW_GAME;
   ring[count++] = VIEW_SYS;
+  ring[count++] = VIEW_GEAR;
+  ring[count++] = VIEW_DECK;
+  ring[count++] = VIEW_AUDIO;
+  ring[count++] = VIEW_RADAR;
   ring[count++] = VIEW_POMODORO;
   if (sdReady && sdWallpaperCount > 0) ring[count++] = VIEW_GALLERY;
   ring[count++] = VIEW_CLOCK;
@@ -2680,6 +3062,10 @@ void cycleView(unsigned long now, int dir) {
   else if (currentScreen == SCR_DISCORD)  cur = VIEW_DISCORD;
   else if (currentScreen == SCR_GAME)     cur = VIEW_GAME;
   else if (currentScreen == SCR_SYS)      cur = VIEW_SYS;
+  else if (currentScreen == SCR_GEAR)     cur = VIEW_GEAR;
+  else if (currentScreen == SCR_DECK)     cur = VIEW_DECK;
+  else if (currentScreen == SCR_AUDIO)    cur = VIEW_AUDIO;
+  else if (currentScreen == SCR_RADAR)    cur = VIEW_RADAR;
   else if (currentScreen == SCR_POMODORO) cur = VIEW_POMODORO;
   else if (currentScreen == SCR_GALLERY)  cur = VIEW_GALLERY;
 
@@ -2701,6 +3087,8 @@ const char* screenNameStr(ActiveScreen s) {
   switch (s) {
     case SCR_MUSIC: return "music"; case SCR_DISCORD: return "discord";
     case SCR_GAME: return "game";   case SCR_SYS: return "sys";
+    case SCR_GEAR: return "gear";   case SCR_DECK: return "deck";
+    case SCR_AUDIO: return "audio"; case SCR_RADAR: return "radar";
     case SCR_POMODORO: return "pomodoro"; case SCR_GALLERY: return "gallery"; case SCR_MENU: return "menu";
     case SCR_NOTIFY: return "notify"; case SCR_VOLUME: return "volume";
     case SCR_WIFI_LIST: return "wifi_list"; case SCR_WIFI_KB: return "wifi_kb";
@@ -2892,19 +3280,80 @@ void handleTapAt(int16_t tx, int16_t ty) {
   }
 
   if (currentScreen == SCR_MENU) {
-    if (hitRect(tx, ty, 12,  44, 142, 40))       { viewOverride = VIEW_AUTO;     menuOpen = false; }
-    else if (hitRect(tx, ty, 166, 44, 142, 40))  { viewOverride = VIEW_SYS;      menuOpen = false; }
-    else if (hitRect(tx, ty, 12,  90, 142, 40))  { viewOverride = VIEW_CLOCK;    menuOpen = false; }
-    else if (hitRect(tx, ty, 166, 90, 142, 40))  { viewOverride = VIEW_POMODORO; menuOpen = false; }
-    else if (hitRect(tx, ty, 12,  136, 142, 40)) { viewOverride = VIEW_GALLERY;  menuOpen = false; }
-    else if (hitRect(tx, ty, 166, 136, 142, 40)) {
+    if      (hitRect(tx, ty, 10,  34,  96, 48)) { viewOverride = VIEW_AUTO;     menuOpen = false; }
+    else if (hitRect(tx, ty, 112, 34,  96, 48)) { viewOverride = VIEW_GEAR;     menuOpen = false; }
+    else if (hitRect(tx, ty, 214, 34,  96, 48)) { viewOverride = VIEW_DECK;     menuOpen = false; }
+    else if (hitRect(tx, ty, 10,  88,  96, 48)) { viewOverride = VIEW_AUDIO;    menuOpen = false; }
+    else if (hitRect(tx, ty, 112, 88,  96, 48)) { viewOverride = VIEW_SYS;      menuOpen = false; }
+    else if (hitRect(tx, ty, 214, 88,  96, 48)) { viewOverride = VIEW_RADAR;    menuOpen = false; }
+    else if (hitRect(tx, ty, 10,  142, 96, 48)) { viewOverride = VIEW_CLOCK;    menuOpen = false; }
+    else if (hitRect(tx, ty, 112, 142, 96, 48)) { viewOverride = VIEW_POMODORO; menuOpen = false; }
+    else if (hitRect(tx, ty, 214, 142, 96, 48)) { viewOverride = VIEW_GALLERY;  menuOpen = false; }
+    else if (hitRect(tx, ty, 10,  198, 96, 34)) {
       menuOpen = false;
       wifiUiActive = true; wifiKbOpen = false; wifiListPage = 0; wifiUiStatusMsg = "";
       dhWifiScanNearby();
       needWifiUiRedraw = true;
     }
-    else if (hitRect(tx, ty, 12,  182, 142, 40)) { calActive = true; calStage = 0; menuOpen = false; }
-    else if (hitRect(tx, ty, 166, 182, 142, 40)) { menuOpen = false; }
+    else if (hitRect(tx, ty, 112, 198, 96, 34)) { calActive = true; calStage = 0; menuOpen = false; }
+    else if (hitRect(tx, ty, 214, 198, 96, 34)) { menuOpen = false; }
+    return;
+  }
+
+  if (currentScreen == SCR_GEAR) {
+    if (hitRect(tx, ty, 10, 188, 224, 36)) {
+      gear.micMuted = !gear.micMuted;
+      enqueuePcCommand("mic_mute");
+      needGearRedraw = true;
+      return;
+    }
+    if (hitRect(tx, ty, 240, 188, 70, 36)) { viewOverride = VIEW_DECK; return; }
+    if (hitRect(tx, ty, 164, 110, 146, 70)) { viewOverride = VIEW_AUDIO; return; }
+    return;
+  }
+
+  if (currentScreen == SCR_DECK) {
+    if      (hitRect(tx, ty, 10,  38,  96, 82)) { gear.micMuted = !gear.micMuted; enqueuePcCommand("mic_mute"); needDeckRedraw = true; }
+    else if (hitRect(tx, ty, 112, 38,  96, 82)) { gear.volMuted = !gear.volMuted; enqueuePcCommand("vol_mute"); needDeckRedraw = true; }
+    else if (hitRect(tx, ty, 214, 38,  96, 82)) { enqueuePcCommand("deck_clip"); }
+    else if (hitRect(tx, ty, 10,  128, 96, 82)) { enqueuePcCommand("deck_discord"); }
+    else if (hitRect(tx, ty, 112, 128, 96, 82)) { enqueuePcCommand("deck_lock"); }
+    else if (hitRect(tx, ty, 214, 128, 96, 82)) { enqueuePcCommand("deck_screen_off"); }
+    return;
+  }
+
+  if (currentScreen == SCR_AUDIO) {
+    if (hitRect(tx, ty, 16, 74, 288, 46)) {
+      int pct = constrain((tx - 20) * 100 / 280, 0, 100);
+      gear.vol = pct; gear.volMuted = false;
+      enqueuePcCommand(("vol_set:" + String(pct)).c_str());
+      drawAudioSliderOnly();
+      return;
+    }
+    if (hitRect(tx, ty, 14,  124, 68, 42)) { gear.vol = max(0, gear.vol - 10); gear.volMuted = false; enqueuePcCommand("vol_down"); drawAudioSliderOnly(); return; }
+    if (hitRect(tx, ty, 88,  124, 72, 42)) { gear.volMuted = !gear.volMuted; enqueuePcCommand("vol_mute"); needAudioRedraw = true; return; }
+    if (hitRect(tx, ty, 166, 124, 68, 42)) { gear.vol = min(100, gear.vol + 10); gear.volMuted = false; enqueuePcCommand("vol_up"); drawAudioSliderOnly(); return; }
+    if (hitRect(tx, ty, 240, 124, 66, 42)) { gear.micMuted = !gear.micMuted; enqueuePcCommand("mic_mute"); needAudioRedraw = true; return; }
+    if (hitRect(tx, ty, 14,  176, 92, 42)) { enqueuePcCommand("media_prev"); return; }
+    if (hitRect(tx, ty, 112, 176, 96, 42)) { enqueuePcCommand("media_playpause"); return; }
+    if (hitRect(tx, ty, 214, 176, 92, 42)) { enqueuePcCommand("media_next"); return; }
+    return;
+  }
+
+  if (currentScreen == SCR_RADAR) {
+    if (hitRect(tx, ty, 10, 188, 146, 36)) {
+      touchCal.invertColors = touchCal.invertColors ? 0 : 1;
+      tft.invertDisplay(touchCal.invertColors != 0);
+      saveTouchCalibration();
+      needRadarRedraw = true;
+      return;
+    }
+    if (hitRect(tx, ty, 164, 188, 146, 36)) {
+      wifiUiActive = true; wifiKbOpen = false; wifiListPage = 0; wifiUiStatusMsg = "";
+      dhWifiScanNearby();
+      needWifiUiRedraw = true;
+      return;
+    }
     return;
   }
 
@@ -3016,6 +3465,18 @@ void pollTouchGestures() {
     } else {
       tLastX = sx; tLastY = sy;
       tLastRawX = rx; tLastRawY = ry;
+      // Slider de volume arrastavel em tempo real na tela Audio Mixer!
+      if (currentScreen == SCR_AUDIO && hitRect(sx, sy, 16, 74, 288, 46)) {
+        int pct = constrain((sx - 20) * 100 / 280, 0, 100);
+        if (abs(pct - gear.vol) >= 3) {
+          gear.vol = pct; gear.volMuted = false;
+          drawAudioSliderOnly();
+          if (now - lastAudioDragCmdMs >= 260) {
+            lastAudioDragCmdMs = now;
+            enqueuePcCommand(("vol_set:" + String(pct)).c_str());
+          }
+        }
+      }
       // Carinho continuo ao esfregar o dedo no gato!
       if (currentScreen == SCR_CLOCK && (now - lastCatRubMs > 500) &&
           hitRect(sx, sy, cat.x - 6, CAT_BASE_Y - 10, CAT_W + 12, CAT_H + 12)) {
@@ -3045,6 +3506,14 @@ void pollTouchGestures() {
     // Gesto Swipe Up no Menu -> Fechar!
     if (menuOpen && dy < -45) {
       menuOpen = false;
+      return;
+    }
+    // Evita disparar swipe de troca de tela ao arrastar o slider de volume!
+    if (currentScreen == SCR_AUDIO && hitRect(tStartX, tStartY, 16, 74, 288, 46)) {
+      int pct = constrain((tLastX - 20) * 100 / 280, 0, 100);
+      gear.vol = pct; gear.volMuted = false;
+      enqueuePcCommand(("vol_set:" + String(pct)).c_str());
+      drawAudioSliderOnly();
       return;
     }
     // Gesto Swipe Esquerda / Direita -> Trocar Tela!
@@ -3112,7 +3581,7 @@ void handleOptions() { sendCorsHeaders(); server.send(204); }
 
 void handlePing() {
   sendCorsHeaders();
-  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.1.3\",\"driver\":\"") +
+  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.5.0\",\"driver\":\"") +
     (USE_ST7789V_DRIVER ? "ST7789V" : "ILI9341") +
     "\",\"res\":\"320x240\",\"ip\":\"" +
     WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() +
@@ -3120,6 +3589,9 @@ void handlePing() {
     ",\"uptime\":" + String(millis() / 1000) +
     ",\"reconnects\":" + String(dhWifiReconnectCount) +
     ",\"invert\":" + (touchCal.invertColors ? "true" : "false") +
+    ",\"btOn\":" + (gear.btOn ? "true" : "false") +
+    ",\"btBat\":" + String(gear.btBat) +
+    ",\"micMuted\":" + (gear.micMuted ? "true" : "false") +
     ",\"screen\":\"" + screenNameStr(currentScreen) +
     "\",\"sd\":" + (sdReady ? "true" : "false") +
     ",\"sdWallpapers\":" + String(sdWallpaperCount) +
@@ -3187,6 +3659,10 @@ void handleViewCommand() {
   menuOpen = false;
   if (m == "auto")           viewOverride = VIEW_AUTO;
   else if (m == "sys")       viewOverride = VIEW_SYS;
+  else if (m == "gear")      viewOverride = VIEW_GEAR;
+  else if (m == "deck")      viewOverride = VIEW_DECK;
+  else if (m == "audio")     viewOverride = VIEW_AUDIO;
+  else if (m == "radar")     viewOverride = VIEW_RADAR;
   else if (m == "clock")     viewOverride = VIEW_CLOCK;
   else if (m == "pomodoro")  viewOverride = VIEW_POMODORO;
   else if (m == "gallery")   viewOverride = VIEW_GALLERY;
@@ -3202,6 +3678,78 @@ void handleViewCommand() {
 
   lastViewChangeMs = now;
   server.send(200, "application/json", String("{\"ok\":true,\"screen\":\"") + screenNameStr(computeDesiredScreen(now)) + "\"}");
+}
+
+void handleGear() {
+  sendCorsHeaders();
+  if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"error\":\"missing body\"}"); return; }
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain"))) { server.send(400, "application/json", "{\"error\":\"invalid json\"}"); return; }
+
+  bool newBtOn   = doc["btOn"] | false;
+  int  newBtBat  = doc["btBat"] | -1;
+  bool newMicMut = doc["micMuted"] | false;
+  bool badgeChanged = (newBtOn != gear.btOn) || (newBtBat != gear.btBat) || (newMicMut != gear.micMuted);
+
+  gear.btOn     = newBtOn;
+  gear.btName   = String(doc["btName"] | "Fone BT");
+  gear.btBat    = newBtBat;
+  gear.micMuted = newMicMut;
+  gear.micName  = String(doc["micName"] | "Microfone");
+  gear.outName  = String(doc["outName"] | "Alto-falantes");
+  gear.vol      = constrain(doc["vol"] | gear.vol, 0, 100);
+  gear.volMuted = doc["volMuted"] | false;
+
+  gear.mOn   = doc["mOn"] | false;
+  gear.mName = String(doc["mName"] | "Retro R8");
+  gear.mBat  = doc["mBat"] | -1;
+  gear.mInfo = String(doc["mInfo"] | "2.4G");
+
+  gear.kOn   = doc["kOn"] | false;
+  gear.kName = String(doc["kName"] | "Retro KB");
+  gear.kBat  = doc["kBat"] | -1;
+  gear.kInfo = String(doc["kInfo"] | "2.4G");
+
+  gear.cOn   = doc["cOn"] | false;
+  gear.cName = String(doc["cName"] | "Ultimate 2");
+  gear.cBat  = doc["cBat"] | -1;
+  gear.cInfo = String(doc["cInfo"] | "XInput");
+
+  if (!doc["usd"].isNull())    gear.usd     = String(doc["usd"] | "--");
+  if (!doc["usdPct"].isNull()) gear.usdPct  = String(doc["usdPct"] | "0%");
+  if (!doc["btc"].isNull())    gear.btc     = String(doc["btc"] | "--");
+  if (!doc["btcPct"].isNull()) gear.btcPct  = String(doc["btcPct"] | "0%");
+  if (!doc["netDown"].isNull()) gear.netDown = String(doc["netDown"] | "0M");
+  if (!doc["netUp"].isNull())   gear.netUp   = String(doc["netUp"] | "0M");
+
+  gear.valid = true;
+  gear.lastUpdateMs = millis();
+
+  // Toast automatico estilo AirPods quando o fone Bluetooth conecta/desconecta!
+  if (gear.hasPrevBt && (gear.btOn != gear.prevBtOn)) {
+    notify.app = "bt";
+    notify.appName = gear.btOn ? "Fone Bluetooth" : "Bluetooth";
+    notify.title = gear.btName;
+    if (gear.btOn) {
+      notify.body = (gear.btBat >= 0) ? ("Conectado ao PC  •  Bateria " + String(gear.btBat) + "%") : String("Conectado ao PC");
+    } else {
+      notify.body = "Fone desconectado";
+    }
+    notify.durationMs = 3200;
+    notify.startedMs = millis();
+    notify.active = true;
+    needNotifyDraw = true;
+  }
+  gear.prevBtOn = gear.btOn;
+  gear.hasPrevBt = true;
+
+  if (badgeChanged) needBadgeRedraw = true;
+  if (currentScreen == SCR_GEAR)  needGearRedraw  = true;
+  if (currentScreen == SCR_DECK)  needDeckRedraw  = true;
+  if (currentScreen == SCR_AUDIO) needAudioRedraw = true;
+  if (currentScreen == SCR_RADAR) needRadarRedraw = true;
+
+  server.send(200, "application/json", "{\"ok\":true}");
 }
 
 void handleNotify() {
@@ -3449,7 +3997,7 @@ void bootUiProgressV3(const String& l1, const String& l2, int pct) {
 
 bool connectWiFi() {
   bootFrameDrawn = false;
-  drawBootStatus("Buscando Wi-Fi...", "Iniciando DeskHub Pro Touch v3.1", 12);
+  drawBootStatus("Buscando Wi-Fi...", "Iniciando DeskHub Pro Touch v3.5", 12);
   if (dhWifiConnectSavedOrFallback(WIFI_FALLBACKS, 3, bootUiProgressV3, MDNS_HOSTNAME)) {
     return true;
   }
@@ -3481,6 +4029,8 @@ void registerAllHttpRoutesV3() {
   server.on("/activity", HTTP_OPTIONS, handleOptions);
   server.on("/sysstats", HTTP_POST, handleSysStats);
   server.on("/sysstats", HTTP_OPTIONS, handleOptions);
+  server.on("/gear", HTTP_POST, handleGear);
+  server.on("/gear", HTTP_OPTIONS, handleOptions);
   server.on("/cat", HTTP_POST, handleCatCommand);
   server.on("/cat", HTTP_GET, handleCatCommand);
   server.on("/cat", HTTP_OPTIONS, handleOptions);
@@ -3627,6 +4177,10 @@ void loop() {
       case SCR_VOLUME:    needVolDraw = false; renderVolumeHudV3(true); return;
       case SCR_CLOCK:     enterClockScreen(); return;
       case SCR_SYS:       needSysRedraw = false; renderSysMonitorScreen(true); return;
+      case SCR_GEAR:      needGearRedraw = false; renderGearScreen(); return;
+      case SCR_DECK:      needDeckRedraw = false; renderDeckScreen(); return;
+      case SCR_AUDIO:     needAudioRedraw = false; renderAudioMixerScreen(); return;
+      case SCR_RADAR:     needRadarRedraw = false; renderRadarScreen(); return;
       case SCR_POMODORO:  needPomoRedraw = false; renderPomodoroScreen(); return;
       case SCR_GALLERY:   needGalleryDraw = false; renderGalleryScreen(); return;
       case SCR_MUSIC:
@@ -3677,9 +4231,30 @@ void loop() {
     return;
   }
 
+  if (currentScreen == SCR_GEAR) {
+    if (needGearRedraw) { needGearRedraw = false; needBadgeRedraw = false; renderGearScreen(); }
+    return;
+  }
+
+  if (currentScreen == SCR_DECK) {
+    if (needDeckRedraw) { needDeckRedraw = false; needBadgeRedraw = false; renderDeckScreen(); }
+    return;
+  }
+
+  if (currentScreen == SCR_AUDIO) {
+    if (needAudioRedraw) { needAudioRedraw = false; needBadgeRedraw = false; renderAudioMixerScreen(); }
+    return;
+  }
+
+  if (currentScreen == SCR_RADAR) {
+    if (needRadarRedraw) { needRadarRedraw = false; needBadgeRedraw = false; renderRadarScreen(); }
+    return;
+  }
+
   if (currentScreen == SCR_SYS) {
     if (needSysRedraw) { needSysRedraw = false; renderSysMonitorScreen(false); }
     else drawSysBottomTouchBar(false);
+    if (needBadgeRedraw) { needBadgeRedraw = false; drawGlobalTopBadges(314, 10, COL_BG); }
     return;
   }
 
@@ -3705,6 +4280,7 @@ void loop() {
   if (currentScreen == SCR_CLOCK) {
     drawClockDigits(false);
     if (weatherDirty) drawDateAndWeatherBar();
+    else if (needBadgeRedraw) { needBadgeRedraw = false; drawClockGearBadgeArea(); }
     updateCatAnimation();
     unsigned long interval = weather.hasWeather ? WEATHER_REFRESH_MS : WEATHER_RETRY_MS;
     if (now - weather.lastFetchMs >= interval) { fetchWeatherNow(); drawDateAndWeatherBar(); }
@@ -3736,7 +4312,7 @@ void loop() {
 
   switch (m) {
     case MODE_FULL:
-      if (needHeaderRedraw || tickedSec) { needHeaderRedraw = false; drawFullHeaderAndTime(); }
+      if (needHeaderRedraw || tickedSec || needBadgeRedraw) { needHeaderRedraw = false; needBadgeRedraw = false; drawFullHeaderAndTime(); drawGlobalTopBadges(314, 18, COL_BG); }
       if (needCoverRedraw)  { needCoverRedraw = false;  drawScaledCover(10, 18, 156, COL_FRAME, false); }
       if (needTitleRedraw)  { needTitleRedraw = false;  drawTextBoxLine(track.title, titleScrollOffset, 174, 140, 56, COL_TEXT, 2, COL_BG, false); }
       if (needArtistRedraw) { needArtistRedraw = false; drawTextBoxLine(track.artist, artistScrollOffset, 174, 140, 82, COL_MUTED, 1, COL_BG, false); }

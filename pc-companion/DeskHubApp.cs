@@ -18,6 +18,7 @@ using System.IO.Pipes;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -168,32 +169,78 @@ namespace DeskHubApp
         {
             [PreserveSig]
             int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            [PreserveSig]
+            int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
+            [PreserveSig]
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROPERTYKEY { public Guid fmtid; public uint pid; }
+
+        [StructLayout(LayoutKind.Explicit, Size = 24)]
+        private struct PROPVARIANT { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr ptrVal; }
+
+        [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint cProps);
+            [PreserveSig] int GetAt(uint iProp, out PROPERTYKEY pkey);
+            [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
         }
 
         [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IAudioEndpointVolume
         {
-            int f1(); int f2(); int f3(); int f4(); int f5(); int f6(); int f7(); int f8(); int f9();
+            int f1(); int f2(); int f3(); int f4();
+            [PreserveSig] int SetMasterVolumeLevelScalar(float fLevel, Guid ctx);
+            int f6();
             [PreserveSig] int GetMasterVolumeLevelScalar(out float pfLevel);
-            int f11(); int f12(); int f13(); int f14();
+            int f8(); int f9(); int f10(); int f11();
+            [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid ctx);
             [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+        }
+
+        private static string GetFriendlyName(IMMDevice dev)
+        {
+            try
+            {
+                IPropertyStore ps;
+                if (dev.OpenPropertyStore(0, out ps) == 0 && ps != null)
+                {
+                    var pk = new PROPERTYKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
+                    PROPVARIANT pv;
+                    string res = "";
+                    if (ps.GetValue(ref pk, out pv) == 0 && pv.vt == 31 && pv.ptrVal != IntPtr.Zero)
+                        res = Marshal.PtrToStringUni(pv.ptrVal);
+                    Marshal.ReleaseComObject(ps);
+                    return res ?? "";
+                }
+            }
+            catch { }
+            return "";
         }
 
         public static bool TryGetMasterVolume(out int levelPct, out bool muted)
         {
-            levelPct = 0;
-            muted = false;
+            string dummy;
+            return TryGetEndpointState(0, out levelPct, out muted, out dummy);
+        }
+
+        public static bool TryGetEndpointState(int dataFlow, out int levelPct, out bool muted, out string friendlyName)
+        {
+            levelPct = 0; muted = false; friendlyName = "";
             try
             {
                 var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
                 IMMDevice dev;
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return false;
+                if (enumerator.GetDefaultAudioEndpoint(dataFlow, 1, out dev) != 0 || dev == null) return false;
+                friendlyName = GetFriendlyName(dev);
                 Guid iid = typeof(IAudioEndpointVolume).GUID;
                 object obj;
                 if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return false;
                 var ep = (IAudioEndpointVolume)obj;
-                float scalar;
-                bool isM;
+                float scalar; bool isM;
                 ep.GetMasterVolumeLevelScalar(out scalar);
                 ep.GetMute(out isM);
                 levelPct = Math.Max(0, Math.Min(100, (int)Math.Round(scalar * 100.0f)));
@@ -204,6 +251,352 @@ namespace DeskHubApp
                 return true;
             }
             catch { return false; }
+        }
+
+        public static bool SetMasterVolume(int levelPct)
+        {
+            try
+            {
+                var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                IMMDevice dev;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return false;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object obj;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return false;
+                var ep = (IAudioEndpointVolume)obj;
+                float f = Math.Max(0.0f, Math.Min(1.0f, levelPct / 100.0f));
+                ep.SetMute(false, Guid.Empty);
+                ep.SetMasterVolumeLevelScalar(f, Guid.Empty);
+                Marshal.ReleaseComObject(ep); Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(enumerator);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        public static bool ToggleMute(int dataFlow)
+        {
+            try
+            {
+                var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+                IMMDevice dev;
+                if (enumerator.GetDefaultAudioEndpoint(dataFlow, 1, out dev) != 0 || dev == null) return false;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object obj;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return false;
+                var ep = (IAudioEndpointVolume)obj;
+                bool cur;
+                ep.GetMute(out cur);
+                ep.SetMute(!cur, Guid.Empty);
+                Marshal.ReleaseComObject(ep); Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(enumerator);
+                return true;
+            }
+            catch { return false; }
+        }
+    }
+
+    // ======================== Perifericos (8BitDo + Fone Bluetooth + Rede + Cotacoes v3.5) ========================
+    public class GearSnapshot
+    {
+        public bool BtOn;
+        public string BtName = "Fone BT";
+        public int BtBat = -1;
+        public bool MicMuted;
+        public string MicName = "Microfone";
+        public string OutName = "Alto-falantes";
+        public int Vol = 50;
+        public bool VolMuted;
+        public bool MouseOn;
+        public string MouseName = "Retro R8";
+        public int MouseBat = -1;
+        public string MouseInfo = "2.4G";
+        public bool KbOn;
+        public string KbName = "Retro KB";
+        public int KbBat = -1;
+        public string KbInfo = "2.4G";
+        public bool PadOn;
+        public string PadName = "Ultimate 2";
+        public int PadBat = -1;
+        public string PadInfo = "XInput";
+        public string Usd = "--";
+        public string UsdPct = "0.0%";
+        public string Btc = "--";
+        public string BtcPct = "0.0%";
+        public string NetDown = "0.0M";
+        public string NetUp = "0.0M";
+    }
+
+    public class PeripheralMonitor
+    {
+        [StructLayout(LayoutKind.Sequential)] struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)] struct SP_DEVICE_INTERFACE_DATA { public uint cbSize; public Guid InterfaceClassGuid; public uint Flags; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)] struct DEVPROPKEY { public Guid fmtid; public uint pid; }
+        [StructLayout(LayoutKind.Sequential)] struct HIDD_ATTRIBUTES { public uint Size; public ushort VendorID; public ushort ProductID; public ushort VersionNumber; }
+        [StructLayout(LayoutKind.Sequential)] struct XINPUT_BATTERY_INFORMATION { public byte BatteryType; public byte BatteryLevel; }
+        [StructLayout(LayoutKind.Sequential)] struct XINPUT_STATE { public uint dwPacketNumber; public ushort wButtons; public byte bLT; public byte bRT; public short sLX; public short sLY; public short sRX; public short sRY; }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevs(IntPtr classGuid, string enumerator, IntPtr hwnd, uint flags);
+        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwnd, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint idx, ref SP_DEVINFO_DATA data);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetupDiGetDeviceProperty(IntPtr set, ref SP_DEVINFO_DATA data, ref DEVPROPKEY key, out uint propType, byte[] buf, uint size, out uint req, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInterfaces(IntPtr s, IntPtr d, ref Guid g, uint idx, ref SP_DEVICE_INTERFACE_DATA data);
+        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr s, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, uint size, out uint req, IntPtr info);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("hid.dll", SetLastError = true)] static extern void HidD_GetHidGuid(out Guid g);
+        [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_GetAttributes(IntPtr h, ref HIDD_ATTRIBUTES a);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)] static extern IntPtr CreateFile(string name, uint acc, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+        [DllImport("xinput1_4.dll")] static extern uint XInputGetState(uint dwUserIndex, out XINPUT_STATE pState);
+        [DllImport("xinput1_4.dll")] static extern uint XInputGetBatteryInformation(uint dwUserIndex, byte devType, out XINPUT_BATTERY_INFORMATION pBat);
+
+        static readonly DEVPROPKEY DEVPKEY_NAME = new DEVPROPKEY { fmtid = new Guid("b725f130-47ef-101a-a5f1-02608c9eebac"), pid = 10 };
+        static readonly DEVPROPKEY DEVPKEY_FRIENDLY = new DEVPROPKEY { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
+        static readonly DEVPROPKEY DEVPKEY_BATTERY = new DEVPROPKEY { fmtid = new Guid("104ea319-6ee2-4701-bd47-8ddbf425bbe5"), pid = 2 };
+        static readonly DEVPROPKEY DEVPKEY_CONNECTED = new DEVPROPKEY { fmtid = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), pid = 15 };
+
+        private readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private DateTime _lastQuoteAt = DateTime.MinValue;
+        private string _usd = "--", _usdPct = "0.0%", _btc = "--", _btcPct = "0.0%";
+        private long _lastRx = -1, _lastTx = -1;
+        private DateTime _lastNetAt = DateTime.MinValue;
+
+        static string GetPropStr(IntPtr set, ref SP_DEVINFO_DATA d, DEVPROPKEY k)
+        {
+            uint t, req; byte[] b = new byte[512];
+            if (SetupDiGetDeviceProperty(set, ref d, ref k, out t, b, (uint)b.Length, out req, 0) && req >= 2)
+                return Encoding.Unicode.GetString(b, 0, (int)req).TrimEnd('\0');
+            return "";
+        }
+
+        static int GetPropByte(IntPtr set, ref SP_DEVINFO_DATA d, DEVPROPKEY k)
+        {
+            uint t, req; byte[] b = new byte[8];
+            if (SetupDiGetDeviceProperty(set, ref d, ref k, out t, b, (uint)b.Length, out req, 0) && req >= 1)
+                return b[0];
+            return -1;
+        }
+
+        private static string FormatSpeed(double bytesPerSec)
+        {
+            double mbps = (bytesPerSec * 8.0) / 1000000.0;
+            if (mbps >= 100.0) return ((int)Math.Round(mbps)) + "M";
+            if (mbps >= 1.0) return mbps.ToString("0.0", CultureInfo.InvariantCulture) + "M";
+            double kbps = (bytesPerSec * 8.0) / 1000.0;
+            return ((int)Math.Round(kbps)) + "K";
+        }
+
+        private void ReadNetSpeed(GearSnapshot snap)
+        {
+            try
+            {
+                long rx = 0, tx = 0;
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    var st = ni.GetIPv4Statistics();
+                    rx += st.BytesReceived;
+                    tx += st.BytesSent;
+                }
+                DateTime now = DateTime.UtcNow;
+                if (_lastRx >= 0 && (now - _lastNetAt).TotalSeconds >= 0.4)
+                {
+                    double dt = (now - _lastNetAt).TotalSeconds;
+                    double drx = Math.Max(0, rx - _lastRx) / dt;
+                    double dtx = Math.Max(0, tx - _lastTx) / dt;
+                    snap.NetDown = FormatSpeed(drx);
+                    snap.NetUp = FormatSpeed(dtx);
+                }
+                _lastRx = rx; _lastTx = tx; _lastNetAt = now;
+            }
+            catch { }
+        }
+
+        private void RefreshQuotesIfNeeded()
+        {
+            if ((DateTime.UtcNow - _lastQuoteAt).TotalMinutes < 5) return;
+            _lastQuoteAt = DateTime.UtcNow;
+            try
+            {
+                string txt = _http.GetStringAsync("https://economia.awesomeapi.com.br/last/USD-BRL,BTC-BRL").GetAwaiter().GetResult();
+                var root = _json.Deserialize<Dictionary<string, object>>(txt);
+                if (root != null)
+                {
+                    if (root.ContainsKey("USDBRL") && root["USDBRL"] is Dictionary<string, object>)
+                    {
+                        var u = (Dictionary<string, object>)root["USDBRL"];
+                        double bid;
+                        if (u.ContainsKey("bid") && double.TryParse(Convert.ToString(u["bid"]), NumberStyles.Any, CultureInfo.InvariantCulture, out bid))
+                            _usd = bid.ToString("0.00", CultureInfo.InvariantCulture);
+                        double pct;
+                        if (u.ContainsKey("pctChange") && double.TryParse(Convert.ToString(u["pctChange"]), NumberStyles.Any, CultureInfo.InvariantCulture, out pct))
+                            _usdPct = (pct >= 0 ? "+" : "") + pct.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+                    }
+                    if (root.ContainsKey("BTCBRL") && root["BTCBRL"] is Dictionary<string, object>)
+                    {
+                        var b = (Dictionary<string, object>)root["BTCBRL"];
+                        double bid;
+                        if (b.ContainsKey("bid") && double.TryParse(Convert.ToString(b["bid"]), NumberStyles.Any, CultureInfo.InvariantCulture, out bid))
+                            _btc = (bid >= 1000.0) ? ((int)Math.Round(bid / 1000.0) + "k") : ((int)Math.Round(bid)).ToString();
+                        double pct;
+                        if (b.ContainsKey("pctChange") && double.TryParse(Convert.ToString(b["pctChange"]), NumberStyles.Any, CultureInfo.InvariantCulture, out pct))
+                            _btcPct = (pct >= 0 ? "+" : "") + pct.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public GearSnapshot Capture()
+        {
+            var snap = new GearSnapshot();
+
+            // 1. Audio Output + Microphone (Core Audio)
+            int vol = 50; bool volM = false; string outNm = "";
+            if (WindowsVolumeReader.TryGetEndpointState(0, out vol, out volM, out outNm))
+            {
+                snap.Vol = vol; snap.VolMuted = volM;
+                snap.OutName = string.IsNullOrEmpty(outNm) ? "Alto-falantes" : outNm;
+            }
+            int micV = 0; bool micM = false; string micNm = "";
+            if (WindowsVolumeReader.TryGetEndpointState(1, out micV, out micM, out micNm))
+            {
+                snap.MicMuted = micM;
+                snap.MicName = string.IsNullOrEmpty(micNm) ? "Microfone" : micNm;
+            }
+
+            // 2. Bluetooth Headset live connection + Battery % (SetupAPI BTHENUM ~25ms)
+            try
+            {
+                IntPtr set = SetupDiGetClassDevs(IntPtr.Zero, "BTHENUM", IntPtr.Zero, 0x06);
+                if (set != new IntPtr(-1))
+                {
+                    var d = new SP_DEVINFO_DATA(); d.cbSize = (uint)Marshal.SizeOf(d);
+                    string bestBtName = "";
+                    int bestBat = -1;
+                    bool anyConnected = false;
+
+                    for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref d); i++)
+                    {
+                        string nm = GetPropStr(set, ref d, DEVPKEY_FRIENDLY);
+                        if (string.IsNullOrEmpty(nm)) nm = GetPropStr(set, ref d, DEVPKEY_NAME);
+                        if (string.IsNullOrEmpty(nm)) continue;
+                        if (nm.IndexOf("Avrcp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            nm.IndexOf("RFCOMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            nm.IndexOf("Enumerador", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                        int conn = GetPropByte(set, ref d, DEVPKEY_CONNECTED);
+                        int bat = GetPropByte(set, ref d, DEVPKEY_BATTERY);
+
+                        string cleanNm = nm.Replace(" Hands-Free AG", "").Replace(" Hands-Free", "").Trim();
+                        if (bat >= 0 && bat <= 100)
+                        {
+                            bestBat = bat;
+                            if (string.IsNullOrEmpty(bestBtName)) bestBtName = cleanNm;
+                        }
+                        if (conn == 1)
+                        {
+                            anyConnected = true;
+                            bestBtName = cleanNm;
+                        }
+                    }
+                    SetupDiDestroyDeviceInfoList(set);
+
+                    // Tambem checa se a saida de audio ativa e Bluetooth (ex: Vitor Earpods / AirPods / Buds / Headphone)
+                    bool outIsBt = snap.OutName.IndexOf("Earpod", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   snap.OutName.IndexOf("AirPod", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   snap.OutName.IndexOf("Buds", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   snap.OutName.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   snap.OutName.IndexOf("Hands-Free", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (anyConnected || outIsBt)
+                    {
+                        snap.BtOn = true;
+                        snap.BtName = !string.IsNullOrEmpty(bestBtName) ? bestBtName : snap.OutName;
+                        snap.BtBat = bestBat;
+                    }
+                    else if (!string.IsNullOrEmpty(bestBtName))
+                    {
+                        snap.BtName = bestBtName;
+                    }
+                }
+            }
+            catch { }
+
+            // 3. 8BitDo USB HID Devices (VID_2DC8: Mouse 0x5206, Teclado 0x5201, Controle 0x310B)
+            try
+            {
+                Guid g; HidD_GetHidGuid(out g);
+                IntPtr set = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+                if (set != new IntPtr(-1))
+                {
+                    var ifd = new SP_DEVICE_INTERFACE_DATA(); ifd.cbSize = (uint)Marshal.SizeOf(ifd);
+                    for (uint i = 0; SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref ifd); i++)
+                    {
+                        uint req; SetupDiGetDeviceInterfaceDetail(set, ref ifd, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                        IntPtr buf = Marshal.AllocHGlobal((int)req);
+                        try
+                        {
+                            Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                            if (SetupDiGetDeviceInterfaceDetail(set, ref ifd, buf, req, out req, IntPtr.Zero))
+                            {
+                                string path = Marshal.PtrToStringAuto(IntPtr.Add(buf, 4));
+                                if (path != null && path.IndexOf("vid_2dc8", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    IntPtr h = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                                    if (h != new IntPtr(-1))
+                                    {
+                                        var attr = new HIDD_ATTRIBUTES(); attr.Size = (uint)Marshal.SizeOf(attr);
+                                        if (HidD_GetAttributes(h, ref attr))
+                                        {
+                                            if (attr.ProductID == 0x5206) { snap.MouseOn = true; snap.MouseName = "8BitDo Retro R8"; snap.MouseInfo = "2.4G Ativo"; }
+                                            else if (attr.ProductID == 0x5201 || attr.ProductID == 0x5200) { snap.KbOn = true; snap.KbName = "8BitDo Retro KB"; snap.KbInfo = "2.4G Ativo"; }
+                                            else if (attr.ProductID == 0x310B) { snap.PadOn = true; snap.PadName = "8BitDo Ult. 2"; snap.PadInfo = "2.4G / USB"; }
+                                        }
+                                        CloseHandle(h);
+                                    }
+                                }
+                            }
+                        }
+                        finally { Marshal.FreeHGlobal(buf); }
+                    }
+                    SetupDiDestroyDeviceInfoList(set);
+                }
+            }
+            catch { }
+
+            // 4. XInput Live Gamepad Battery (Player 1)
+            try
+            {
+                XINPUT_STATE st;
+                if (XInputGetState(0, out st) == 0)
+                {
+                    snap.PadOn = true;
+                    snap.PadInfo = "XInput P1";
+                    XINPUT_BATTERY_INFORMATION bat;
+                    if (XInputGetBatteryInformation(0, 0, out bat) == 0)
+                    {
+                        if (bat.BatteryLevel == 0) snap.PadBat = 15;
+                        else if (bat.BatteryLevel == 1) snap.PadBat = 35;
+                        else if (bat.BatteryLevel == 2) snap.PadBat = 70;
+                        else if (bat.BatteryLevel == 3) snap.PadBat = 100;
+                    }
+                }
+            }
+            catch { }
+
+            // 5. Network Speed & Quotes
+            ReadNetSpeed(snap);
+            RefreshQuotesIfNeeded();
+            snap.Usd = _usd; snap.UsdPct = _usdPct;
+            snap.Btc = _btc; snap.BtcPct = _btcPct;
+            return snap;
         }
     }
 
@@ -1242,6 +1635,10 @@ namespace DeskHubApp
             viewMenu.DropDownItems.Add("Timer Pomodoro (25m/5m)", null, delegate { FireView("pomodoro"); });
             viewMenu.DropDownItems.Add("Relogio + Clima + Gato", null, delegate { FireView("clock"); });
             viewMenu.DropDownItems.Add("Galeria SD (v3.0)", null, delegate { FireView("gallery"); });
+            viewMenu.DropDownItems.Add("Perifericos 8BitDo + BT (v3.5)", null, delegate { FireView("gear"); });
+            viewMenu.DropDownItems.Add("Touch Stream Deck (v3.5)", null, delegate { FireView("deck"); });
+            viewMenu.DropDownItems.Add("Audio Mixer Touch (v3.5)", null, delegate { FireView("audio"); });
+            viewMenu.DropDownItems.Add("Radar Financas & Rede (v3.5)", null, delegate { FireView("radar"); });
             viewMenu.DropDownItems.Add("Calibrar Touch (v3.0)", null, delegate { FireView("calibrate"); });
             menu.Items.Add(viewMenu);
 
@@ -1512,6 +1909,91 @@ namespace DeskHubApp
             catch { }
         }
 
+        [DllImport("user32.dll")] private static extern bool LockWorkStation();
+        [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+        public readonly PeripheralMonitor GearMon = new PeripheralMonitor();
+        public GearSnapshot LastGear = new GearSnapshot();
+
+        public void TakeQuickScreenshot()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "DeskHub_Clips");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "DeskHub_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png");
+                Rectangle bounds = Screen.PrimaryScreen.Bounds;
+                using (var bmp = new Bitmap(bounds.Width, bounds.Height))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(Point.Empty, Point.Empty, bounds.Size);
+                    bmp.Save(file, ImageFormat.Png);
+                }
+                var n = new Dictionary<string, object>();
+                n["app"] = "deck"; n["appName"] = "Stream Deck"; n["title"] = "Screenshot Salvo!";
+                n["body"] = Path.GetFileName(file); n["durationMs"] = 3000;
+                PostEspJson("/notify", n);
+            }
+            catch { }
+        }
+
+        public void FocusOrLaunchDiscord()
+        {
+            try
+            {
+                var procs = Process.GetProcessesByName("Discord");
+                if (procs.Length > 0)
+                {
+                    string upd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Discord", "Update.exe");
+                    if (File.Exists(upd)) Process.Start(upd, "--processStart Discord.exe");
+                }
+                else
+                {
+                    string upd = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Discord", "Update.exe");
+                    if (File.Exists(upd)) Process.Start(upd, "--processStart Discord.exe");
+                }
+            }
+            catch { }
+        }
+
+        public void PollGearAndRadar()
+        {
+            try
+            {
+                var g = GearMon.Capture();
+                LastGear = g;
+                var obj = new Dictionary<string, object>();
+                obj["btOn"] = g.BtOn;
+                obj["btName"] = ToAsciiSafe(g.BtName);
+                obj["btBat"] = g.BtBat;
+                obj["micMuted"] = g.MicMuted;
+                obj["micName"] = ToAsciiSafe(g.MicName);
+                obj["outName"] = ToAsciiSafe(g.OutName);
+                obj["vol"] = g.Vol;
+                obj["volMuted"] = g.VolMuted;
+                obj["mOn"] = g.MouseOn; obj["mName"] = g.MouseName; obj["mBat"] = g.MouseBat; obj["mInfo"] = g.MouseInfo;
+                obj["kOn"] = g.KbOn;    obj["kName"] = g.KbName;    obj["kBat"] = g.KbBat;    obj["kInfo"] = g.KbInfo;
+                obj["cOn"] = g.PadOn;   obj["cName"] = g.PadName;   obj["cBat"] = g.PadBat;   obj["cInfo"] = g.PadInfo;
+                obj["usd"] = g.Usd; obj["usdPct"] = g.UsdPct;
+                obj["btc"] = g.Btc; obj["btcPct"] = g.BtcPct;
+                obj["netDown"] = g.NetDown; obj["netUp"] = g.NetUp;
+                PostEspJson("/gear", obj);
+            }
+            catch { }
+        }
+
+        public void SendTestBtToast()
+        {
+            Task.Run(delegate
+            {
+                var n = new Dictionary<string, object>();
+                n["app"] = "bt"; n["appName"] = "Fone Bluetooth";
+                n["title"] = LastGear != null && !string.IsNullOrEmpty(LastGear.BtName) ? LastGear.BtName : "Vitor Earpods";
+                n["body"] = "Conectado ao PC  •  Bateria " + (LastGear != null && LastGear.BtBat >= 0 ? LastGear.BtBat : 100) + "%";
+                n["durationMs"] = 3500;
+                PostEspJson("/notify", n);
+            });
+        }
+
         private void ProcessResponseCommands(string jsonTxt)
         {
             if (!Config.enableTouchCommands || string.IsNullOrEmpty(jsonTxt) || jsonTxt.IndexOf("commands") < 0) return;
@@ -1535,6 +2017,19 @@ namespace DeskHubApp
                     }
                     else if (cmd == "discord_mute") { if (!DiscordRpc.ToggleVoice(Config, SaveConfig, true)) HotkeyWindow.SendCtrlShiftKey(0x4D); }
                     else if (cmd == "discord_deafen") { if (!DiscordRpc.ToggleVoice(Config, SaveConfig, false)) HotkeyWindow.SendCtrlShiftKey(0x44); }
+                    else if (cmd == "mic_mute") { WindowsVolumeReader.ToggleMute(1); PollGearAndRadar(); }
+                    else if (cmd == "vol_mute") { WindowsVolumeReader.ToggleMute(0); PollGearAndRadar(); }
+                    else if (cmd == "vol_up")   { int v; bool m; if (WindowsVolumeReader.TryGetMasterVolume(out v, out m)) WindowsVolumeReader.SetMasterVolume(Math.Min(100, v + 10)); PollGearAndRadar(); }
+                    else if (cmd == "vol_down") { int v; bool m; if (WindowsVolumeReader.TryGetMasterVolume(out v, out m)) WindowsVolumeReader.SetMasterVolume(Math.Max(0, v - 10)); PollGearAndRadar(); }
+                    else if (cmd.StartsWith("vol_set:"))
+                    {
+                        int pct;
+                        if (int.TryParse(cmd.Substring(8), out pct)) WindowsVolumeReader.SetMasterVolume(pct);
+                    }
+                    else if (cmd == "deck_clip") { TakeQuickScreenshot(); }
+                    else if (cmd == "deck_discord") { FocusOrLaunchDiscord(); }
+                    else if (cmd == "deck_lock") { LockWorkStation(); }
+                    else if (cmd == "deck_screen_off") { SendMessage((IntPtr)0xFFFF, 0x0112, (IntPtr)0xF170, (IntPtr)2); }
                 }
             }
             catch { }
@@ -1555,6 +2050,10 @@ namespace DeskHubApp
                         if (Config.enableSysStats) PollSysStats();
                         if (Config.enableNotifications) PollToasts();
                         if (Config.enableSpotifyApi) PollSpotifyApi();
+                    }
+                    if (tc % 4 == 1)
+                    {
+                        PollGearAndRadar();
                     }
                     if (tc % 8 == 2)
                     {
@@ -2037,16 +2536,16 @@ namespace DeskHubApp
         private readonly DeskHubContext _ctx;
         private TextBox _txtIp, _txtSpId, _txtDcId, _txtDcSecret, _txtSteamKey, _txtSteamId;
         private ComboBox _cmbMusicMode;
-        private Label _lblEspStatus, _lblSpStatus, _lblDcStatus, _lblSteamStatus;
+        private Label _lblEspStatus, _lblSpStatus, _lblDcStatus, _lblSteamStatus, _lblGearLive, _lblRadarLive;
         private Label _lblSideStatus, _lblSideModel, _lblHwTitle, _lblHwSub, _lblFooterToast;
         private Panel _sideDot;
         private CheckBox _chkAutoStart, _chkNotif, _chkSys, _chkAct, _chkTouch, _chkVol, _chkSpEnable;
         private LiveGaugeCard _gCpu, _gRam, _gGpu;
         private System.Windows.Forms.Timer _uiTimer;
 
-        private readonly Panel[] _pages = new Panel[6];
-        private readonly Button[] _navBtns = new Button[6];
-        private readonly Panel[] _navPills = new Panel[6];
+        private readonly Panel[] _pages = new Panel[7];
+        private readonly Button[] _navBtns = new Button[7];
+        private readonly Panel[] _navPills = new Panel[7];
         private int _activePage = 0;
 
         private readonly Color BG      = Color.FromArgb(14, 17, 24);
@@ -2064,7 +2563,7 @@ namespace DeskHubApp
         {
             _ctx = ctx;
             DoubleBuffered = true;
-            Text = "DeskHub Studio v2.8 — Central de Controle (Mini · Pro Touch · Circle)";
+            Text = "DeskHub Studio v3.5 — Central de Controle (Mini · Pro Touch · Circle)";
             Icon = DeskHubContext.CreateAppIcon();
             ClientSize = new Size(760, 540);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -2139,16 +2638,16 @@ namespace DeskHubApp
             var logoPic = new PictureBox { Left = 14, Top = 14, Width = 40, Height = 40, BackColor = SIDE, SizeMode = PictureBoxSizeMode.Zoom, Image = DeskHubContext.LoadBrandLogoImage() };
             side.Controls.Add(logoPic);
             side.Controls.Add(new Label { Text = "DeskHub", Left = 60, Top = 16, Width = 112, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
-            side.Controls.Add(new Label { Text = "STUDIO  v2.8.1", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
+            side.Controls.Add(new Label { Text = "STUDIO  v3.5.0", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
 
             string[] navLabels = new string[] {
                 "  Dashboard", "  Display & Wi-Fi", "  Spotify API",
-                "  Discord RPC", "  Steam API", "  Sistema"
+                "  Discord RPC", "  Steam API", "  Perifericos & Deck", "  Sistema"
             };
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 7; i++)
             {
                 int pageIdx = i;
-                int y = 76 + i * 42;
+                int y = 70 + i * 42;
                 var pill = new Panel { Left = 0, Top = y + 7, Width = 4, Height = 24, BackColor = CYAN, Visible = false };
                 side.Controls.Add(pill);
                 _navPills[i] = pill;
@@ -2184,7 +2683,7 @@ namespace DeskHubApp
             side.Controls.Add(sideCard);
 
             // ==================== AREA DE CONTEUDO (x=182..760, y=0..486) ====================
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 7; i++)
             {
                 _pages[i] = new Panel { Left = 182, Top = 0, Width = 578, Height = 486, BackColor = BG, Visible = false };
                 Controls.Add(_pages[i]);
@@ -2396,8 +2895,30 @@ namespace DeskHubApp
             _lblSteamStatus = new Label { Text = "Status: Opcional", Left = 14, Top = 362, Width = 514, Height = 46, ForeColor = MUTED };
             cst.Controls.Add(_lblSteamStatus);
 
-            // -------------------- PAGINA 5: SISTEMA & SOBRE --------------------
-            var p5 = _pages[5];
+            // -------------------- PAGINA 5: PERIFERICOS 8BITDO, FONE BT & TOUCH STREAM DECK (v3.5) --------------------
+            var pGear = _pages[5];
+            pGear.Controls.Add(new Label { Text = "Perifericos 8BitDo, Bluetooth & Deck", Left = 18, Top = 14, Width = 500, Height = 26, Font = new Font("Segoe UI", 14f, FontStyle.Bold), ForeColor = Color.White });
+
+            var cG1 = MakeCard(pGear, 18, 48, 542, 168, "TELEMETRIA AO VIVO (8BITDO + FONE BLUETOOTH + MICROFONE)", CYAN);
+            _lblGearLive = new Label { Text = "Lendo perifericos...", Left = 14, Top = 32, Width = 514, Height = 124, ForeColor = Color.White, Font = new Font("Consolas", 9.2f) };
+            cG1.Controls.Add(_lblGearLive);
+
+            var cG2 = MakeCard(pGear, 18, 226, 542, 108, "RADAR FINANCEIRO & TRAFEGO DE REDE", GREEN);
+            _lblRadarLive = new Label { Text = "Aguardando cotacoes...", Left = 14, Top = 34, Width = 514, Height = 62, ForeColor = Color.LightGray, Font = new Font("Consolas", 9.5f) };
+            cG2.Controls.Add(_lblRadarLive);
+
+            var cG3 = MakeCard(pGear, 18, 344, 542, 128, "ACOES RAPIDAS & TELAS v3.5 NO DISPLAY", Color.Gold);
+            cG3.Controls.Add(MakeBtn("Tela Perifericos", 14,  34, 124, 34, INPUT, CYAN, delegate { _ctx.FireView("gear"); ShowToast("Tela Perifericos aberta!", CYAN); }));
+            cG3.Controls.Add(MakeBtn("Stream Deck",      146, 34, 124, 34, INPUT, Color.Orange, delegate { _ctx.FireView("deck"); ShowToast("Touch Stream Deck aberto!", Color.Orange); }));
+            cG3.Controls.Add(MakeBtn("Audio Mixer",      278, 34, 124, 34, INPUT, DISCORD, delegate { _ctx.FireView("audio"); ShowToast("Audio Mixer aberto!", DISCORD); }));
+            cG3.Controls.Add(MakeBtn("Radar / Rede",     410, 34, 118, 34, INPUT, GREEN, delegate { _ctx.FireView("radar"); ShowToast("Tela Radar aberta!", GREEN); }));
+
+            cG3.Controls.Add(MakeBtn("Mutar/Ativar Mic", 14,  78, 166, 34, CARD, Color.Salmon, delegate { WindowsVolumeReader.ToggleMute(1); Task.Run(delegate { _ctx.PollGearAndRadar(); }); ShowToast("Microfone alternado!", Color.Salmon); }));
+            cG3.Controls.Add(MakeBtn("Tirar Print/Clip", 188, 78, 166, 34, CARD, Color.Gold, delegate { Task.Run(delegate { _ctx.TakeQuickScreenshot(); }); ShowToast("Screenshot salvo em Imagens\\DeskHub_Clips!", Color.Gold); }));
+            cG3.Controls.Add(MakeBtn("Testar Toast BT",  362, 78, 166, 34, Color.FromArgb(20, 62, 110), Color.White, delegate { _ctx.SendTestBtToast(); ShowToast("Toast Bluetooth enviado ao display!", CYAN); }));
+
+            // -------------------- PAGINA 6: SISTEMA & SOBRE --------------------
+            var p5 = _pages[6];
             p5.Controls.Add(new Label { Text = "Sistema, Recursos & Atalhos", Left = 18, Top = 14, Width = 440, Height = 26, Font = new Font("Segoe UI", 14f, FontStyle.Bold), ForeColor = Color.White });
 
             var cSys1 = MakeCard(p5, 18, 48, 542, 148, "MODULOS & INICIALIZACAO DO WINDOWS", CYAN);
@@ -2417,7 +2938,7 @@ namespace DeskHubApp
                 Left = 14, Top = 34, Width = 514, Height = 78, ForeColor = Color.LightGray, Font = new Font("Consolas", 8.8f)
             });
 
-            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v2.8.0 — ARQUIVOS & INSTALACAO", MUTED);
+            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.0 — ARQUIVOS & INSTALACAO", MUTED);
             cSys3.Controls.Add(new Label { Text = "Configuracoes: " + _ctx.ConfigPath + "\nInstalacao: " + _ctx.BaseDir, Left = 14, Top = 32, Width = 514, Height = 36, ForeColor = MUTED, Font = new Font("Segoe UI", 8f) });
             cSys3.Controls.Add(MakeBtn("Abrir Pasta Config", 14, 78, 166, 32, INPUT, CYAN, delegate { try { Process.Start("explorer.exe", Path.GetDirectoryName(_ctx.ConfigPath)); } catch { } }));
             cSys3.Controls.Add(MakeBtn("Abrir Pasta do App", 188, 78, 166, 32, INPUT, Color.White, delegate { try { Process.Start("explorer.exe", _ctx.BaseDir); } catch { } }));
@@ -2461,6 +2982,31 @@ namespace DeskHubApp
             _lblHwSub.Text = _ctx.DetectedOnline
                 ? ("IP: " + _ctx.Config.espUrl + "   ·   Wi-Fi: " + (string.IsNullOrEmpty(_ctx.DetectedSsid) ? "Conectado" : _ctx.DetectedSsid) + "   ·   " + _ctx.DetectedPingMs + "ms")
                 : ("IP configurado: " + _ctx.Config.espUrl + "   (clique em Auto-Descobrir)");
+
+            if (_lblGearLive != null && _ctx.LastGear != null)
+            {
+                var g = _ctx.LastGear;
+                _lblGearLive.Text = string.Format(
+                    "  Fone BT  : {0}  [{1}]  {2}\n" +
+                    "  Mouse    : {3}  [{4}]\n" +
+                    "  Teclado  : {5}  [{6}]\n" +
+                    "  Controle : {7}  [{8}]  {9}\n" +
+                    "  Microfone: {10}  [{11}]   |   Saida: {12} ({13}%)",
+                    g.BtName, g.BtOn ? "CONECTADO" : "Desconectado", g.BtBat >= 0 ? ("Bat " + g.BtBat + "%") : "",
+                    g.MouseName, g.MouseOn ? g.MouseInfo : "Offline",
+                    g.KbName, g.KbOn ? g.KbInfo : "Offline",
+                    g.PadName, g.PadOn ? g.PadInfo : "Offline", g.PadBat >= 0 ? ("Bat " + g.PadBat + "%") : "",
+                    g.MicName, g.MicMuted ? "MUTADO" : "ATIVO",
+                    g.OutName.Length > 22 ? g.OutName.Substring(0, 22) : g.OutName, g.VolMuted ? 0 : g.Vol);
+            }
+            if (_lblRadarLive != null && _ctx.LastGear != null)
+            {
+                var g = _ctx.LastGear;
+                _lblRadarLive.Text = string.Format(
+                    "  Dolar (USD/BRL): R$ {0} ({1})     |     Bitcoin (BTC/BRL): R$ {2} ({3})\n" +
+                    "  Rede PC ao vivo: Download {4}bps  |     Upload {5}bps",
+                    g.Usd, g.UsdPct, g.Btc, g.BtcPct, g.NetDown, g.NetUp);
+            }
         }
 
         private void SaveFields()
