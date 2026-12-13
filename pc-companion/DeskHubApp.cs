@@ -35,6 +35,11 @@ namespace DeskHubApp
     static class Program
     {
         private static Mutex _mutex;
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern uint RegisterWindowMessage(string lpString);
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+        public static readonly uint WM_SHOW_DESKHUB = RegisterWindowMessage("DeskHub_ShowStudioWindow_v3");
 
         [STAThread]
         static void Main(string[] args)
@@ -45,7 +50,8 @@ namespace DeskHubApp
             _mutex = new Mutex(true, "Global\\DeskHubNativeAppMutex", out createdNew);
             if (!createdNew)
             {
-                MessageBox.Show("DeskHub ja esta rodando na bandeja do Windows (perto do relogio).", "DeskHub v2.7", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                // Em vez de popup bloqueante, traz a janela do DeskHub Studio ja aberta para frente!
+                PostMessage((IntPtr)0xFFFF, WM_SHOW_DESKHUB, IntPtr.Zero, IntPtr.Zero);
                 return;
             }
 
@@ -152,6 +158,7 @@ namespace DeskHubApp
         public const uint KEYEVENTF_KEYUP = 0x0002;
         public const int WM_HOTKEY = 0x0312;
         public event Action<int> HotkeyPressed;
+        public event Action ShowWindowRequested;
 
         public HotkeyWindow() { CreateHandle(new CreateParams()); }
 
@@ -211,6 +218,8 @@ namespace DeskHubApp
         {
             if (m.Msg == WM_HOTKEY && HotkeyPressed != null)
                 HotkeyPressed(m.WParam.ToInt32());
+            else if (m.Msg == (int)Program.WM_SHOW_DESKHUB && ShowWindowRequested != null)
+                ShowWindowRequested();
             base.WndProc(ref m);
         }
 
@@ -1572,11 +1581,29 @@ namespace DeskHubApp
         public int LastCpu = 0, LastRam = 0, LastGpu = 0, LastGpuTemp = 0;
 
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetSystemTimes(out long idleTime, out long kernelTime, out long userTime);
+        private long _prevIdle = 0, _prevKernel = 0, _prevUser = 0;
+
+        private int ReadCpuUsageFast()
+        {
+            long idle, kernel, user;
+            if (!GetSystemTimes(out idle, out kernel, out user)) return LastCpu;
+            long dIdle = idle - _prevIdle;
+            long dKernel = kernel - _prevKernel;
+            long dUser = user - _prevUser;
+            _prevIdle = idle; _prevKernel = kernel; _prevUser = user;
+            long total = dKernel + dUser;
+            if (total <= 0) return LastCpu;
+            int pct = (int)Math.Round(((total - dIdle) * 100.0) / total);
+            return Math.Max(0, Math.Min(100, pct));
+        }
+
         private readonly HttpClient _http = new HttpClient();
-        private readonly PerformanceCounter _cpuCounter;
         private readonly ComputerInfo _compInfo = new ComputerInfo();
-        private readonly bool _hasNvidiaSmi;
-        private readonly string _pythonExe, _toastPy;
+        private bool _hasNvidiaSmi = false;
+        private string _pythonExe = null;
+        private readonly string _toastPy;
         private long _lastToastTime = 0;
 
         private NotifyIcon _tray;
@@ -1665,16 +1692,9 @@ namespace DeskHubApp
             _http.Timeout = TimeSpan.FromMilliseconds(2200);
 
             LoadConfig();
+            GetSystemTimes(out _prevIdle, out _prevKernel, out _prevUser);
 
-            _cpuCounter = new PerformanceCounter("Processor", "% Processor Time", "_Total");
-            try { _cpuCounter.NextValue(); } catch { }
-            _hasNvidiaSmi = FindInPath("nvidia-smi.exe") != null;
-            _pythonExe = LocatePython();
-            InitToastCursor();
-
-            int initVol; bool initMut;
-            if (WindowsVolumeReader.TryGetMasterVolume(out initVol, out initMut)) { _lastVolLevel = initVol; _lastVolMuted = initMut; }
-
+            // Cria bandeja, atalhos e janela IMEDIATAMENTE (< 150ms!) sem nunca travar na UI thread!
             BuildTray();
             RegisterGlobalHotkeys();
 
@@ -1683,10 +1703,23 @@ namespace DeskHubApp
             _timer.Tick += OnTick;
             _timer.Start();
 
-            Task.Run(delegate { ProbeEspDevice(); });
-
             if (!startMinimized) OpenConfigWindow();
-            else _tray.ShowBalloonTip(2200, "DeskHub Studio v2.8", "Rodando na bandeja! Duplo clique para abrir o DeskHub Studio.", ToolTipIcon.Info);
+            else _tray.ShowBalloonTip(2200, "DeskHub Studio v3.5.3", "Rodando na bandeja! Clique no icone para abrir o DeskHub Studio.", ToolTipIcon.Info);
+
+            // Inicializacao pesada (GPU/Python/Toasts/Volume/ESP) 100% em background!
+            Task.Run(delegate
+            {
+                try
+                {
+                    _hasNvidiaSmi = FindInPath("nvidia-smi.exe") != null;
+                    _pythonExe = LocatePython();
+                    InitToastCursor();
+                    int initVol; bool initMut;
+                    if (WindowsVolumeReader.TryGetMasterVolume(out initVol, out initMut)) { _lastVolLevel = initVol; _lastVolMuted = initMut; }
+                    ProbeEspDevice();
+                }
+                catch { }
+            });
         }
 
         public static Icon CreateAppIcon()
@@ -1719,11 +1752,12 @@ namespace DeskHubApp
 
         private void BuildTray()
         {
-            _tray = new NotifyIcon { Icon = CreateAppIcon(), Text = "DeskHub Studio v2.8 — PC Smart Display", Visible = true };
+            _tray = new NotifyIcon { Icon = CreateAppIcon(), Text = "DeskHub Studio v3.5.3 — PC Smart Display", Visible = true };
             _tray.DoubleClick += delegate { OpenConfigWindow(); };
+            _tray.MouseClick += delegate(object s, MouseEventArgs me) { if (me.Button == MouseButtons.Left) OpenConfigWindow(); };
 
             var menu = new ContextMenuStrip();
-            var title = menu.Items.Add("DeskHub Studio v3.5.2 (Mini · Pro Touch · Circle)"); title.Enabled = false;
+            var title = menu.Items.Add("DeskHub Studio v3.5.3 (Mini · Pro Touch · Circle)"); title.Enabled = false;
             menu.Items.Add("-");
             menu.Items.Add("Abrir DeskHub Studio...", null, delegate { OpenConfigWindow(); });
             menu.Items.Add("Configurar Wi-Fi do Display (/wifi)...", null, delegate { try { Process.Start(Config.espUrl + "/wifi"); } catch { } });
@@ -1776,6 +1810,7 @@ namespace DeskHubApp
             HotkeyWindow.RegisterHotKey(_hkWin.Handle, 3, mods, (uint)Keys.B);
             HotkeyWindow.RegisterHotKey(_hkWin.Handle, 4, mods, (uint)Keys.P);
             HotkeyWindow.RegisterHotKey(_hkWin.Handle, 5, mods, (uint)Keys.T);
+            _hkWin.ShowWindowRequested += delegate { OpenConfigWindow(); };
             _hkWin.HotkeyPressed += delegate(int id)
             {
                 if ((DateTime.UtcNow - _lastHotkeyAt).TotalMilliseconds < 420) return;
@@ -2347,7 +2382,7 @@ namespace DeskHubApp
         {
             try
             {
-                int cpu = (int)Math.Round(_cpuCounter.NextValue());
+                int cpu = ReadCpuUsageFast();
                 double tot = _compInfo.TotalPhysicalMemory, avail = _compInfo.AvailablePhysicalMemory;
                 int ram = (tot > 0) ? (int)Math.Round(((tot - avail) / tot) * 100.0) : 0;
                 int gpu = 0, gpuTemp = 0;
@@ -2958,7 +2993,7 @@ namespace DeskHubApp
         {
             _ctx = ctx;
             DoubleBuffered = true;
-            Text = "DeskHub Studio v3.5.2 — Central de Controle (Mini · Pro Touch · Circle)";
+            Text = "DeskHub Studio v3.5.3 — Central de Controle (Mini · Pro Touch · Circle)";
             Icon = DeskHubContext.CreateAppIcon();
             ClientSize = new Size(760, 540);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -3033,7 +3068,7 @@ namespace DeskHubApp
             var logoPic = new PictureBox { Left = 14, Top = 14, Width = 40, Height = 40, BackColor = SIDE, SizeMode = PictureBoxSizeMode.Zoom, Image = DeskHubContext.LoadBrandLogoImage() };
             side.Controls.Add(logoPic);
             side.Controls.Add(new Label { Text = "DeskHub", Left = 60, Top = 16, Width = 112, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
-            side.Controls.Add(new Label { Text = "STUDIO  v3.5.2", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
+            side.Controls.Add(new Label { Text = "STUDIO  v3.5.3", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
 
             string[] navLabels = new string[] {
                 "  Dashboard", "  Display & Wi-Fi", "  Spotify API",
@@ -3460,7 +3495,7 @@ namespace DeskHubApp
                 Left = 14, Top = 34, Width = 514, Height = 78, ForeColor = Color.LightGray, Font = new Font("Consolas", 8.8f)
             });
 
-            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.2 — ARQUIVOS & INSTALACAO", MUTED);
+            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.3 — ARQUIVOS & INSTALACAO", MUTED);
             cSys3.Controls.Add(new Label { Text = "Configuracoes: " + _ctx.ConfigPath + "\nInstalacao: " + _ctx.BaseDir, Left = 14, Top = 32, Width = 514, Height = 36, ForeColor = MUTED, Font = new Font("Segoe UI", 8f) });
             cSys3.Controls.Add(MakeBtn("Abrir Pasta Config", 14, 78, 166, 32, INPUT, CYAN, delegate { try { Process.Start("explorer.exe", Path.GetDirectoryName(_ctx.ConfigPath)); } catch { } }));
             cSys3.Controls.Add(MakeBtn("Abrir Pasta do App", 188, 78, 166, 32, INPUT, Color.White, delegate { try { Process.Start("explorer.exe", _ctx.BaseDir); } catch { } }));
