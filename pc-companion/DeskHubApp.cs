@@ -1592,16 +1592,47 @@ namespace DeskHubApp
 
         private bool _lastHadDiscord = false, _lastHadGame = false;
         private int _currentSteamAppId = 0;
+        private int _gameCoverRetries = 0;
+        private DateTime _lastGameCoverTry = DateTime.MinValue;
         private string _gameKey = "", _gameTitle = "", _gamePlatform = "", _gameHash = "";
         private byte[] _gameRgb565 = null;
         private DateTime _gameStart = DateTime.UtcNow;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private static string SafeGetProcessPath(Process p)
+        {
+            try { return p.MainModule.FileName; } catch { }
+            try
+            {
+                IntPtr h = OpenProcess(0x1000, false, p.Id); // PROCESS_QUERY_LIMITED_INFORMATION
+                if (h != IntPtr.Zero)
+                {
+                    try
+                    {
+                        var sb = new StringBuilder(1024);
+                        int sz = sb.Capacity;
+                        if (QueryFullProcessImageName(h, 0, sb, ref sz)) return sb.ToString();
+                    }
+                    finally { CloseHandle(h); }
+                }
+            }
+            catch { }
+            return "";
+        }
 
         private static readonly string[,] KnownPcGames = new string[,]
         {
             { "VALORANT-Win64-Shipping", "VALORANT", "Riot Games" }, { "League of Legends", "League of Legends", "Riot Games" },
             { "FortniteClient-Win64-Shipping", "Fortnite", "Epic Games" }, { "RobloxPlayerBeta", "Roblox", "Roblox" },
             { "FiveM_GTAProcess", "FiveM (GTA RP)", "FiveM" }, { "FiveM", "FiveM (GTA RP)", "FiveM" },
-            { "GTA5", "Grand Theft Auto V", "Rockstar" }, { "Minecraft.Windows", "Minecraft Bedrock", "PC Game" },
+            { "GTA5", "Grand Theft Auto V", "Rockstar" }, { "GTA5_Enhanced", "Grand Theft Auto V", "Rockstar" },
+            { "RDR2", "Red Dead Redemption 2", "Rockstar" }, { "Minecraft.Windows", "Minecraft", "PC Game" },
             { "GenshinImpact", "Genshin Impact", "HoYoverse" }, { "StarRail", "Honkai: Star Rail", "HoYoverse" },
             { "RocketLeague", "Rocket League", "Epic Games" }, { "r5apex", "Apex Legends", "EA / PC" },
             { "Overwatch", "Overwatch 2", "Battle.net" }, { "cod", "Call of Duty", "PC Game" },
@@ -1612,7 +1643,10 @@ namespace DeskHubApp
             { "dota2", "Dota 2", "Steam" }, { "Terraria", "Terraria", "PC Game" },
             { "Stardew Valley", "Stardew Valley", "PC Game" }, { "hollow_knight", "Hollow Knight", "PC Game" },
             { "Wow", "World of Warcraft", "Battle.net" }, { "Diablo IV", "Diablo IV", "Battle.net" },
-            { "osu!", "osu!", "PC Game" }, { "factorio", "Factorio", "PC Game" }
+            { "osu!", "osu!", "PC Game" }, { "factorio", "Factorio", "PC Game" },
+            { "ForzaHorizon5", "Forza Horizon 5", "Xbox / PC" }, { "Marvel-Win64-Shipping", "Marvel Rivals", "PC Game" },
+            { "Palworld-Win64-Shipping", "Palworld", "PC Game" }, { "bg3", "Baldur's Gate 3", "PC Game" },
+            { "bg3_dx11", "Baldur's Gate 3", "PC Game" }, { "witcher3", "The Witcher 3", "PC Game" }
         };
 
         public DeskHubContext(bool startMinimized)
@@ -1689,7 +1723,7 @@ namespace DeskHubApp
             _tray.DoubleClick += delegate { OpenConfigWindow(); };
 
             var menu = new ContextMenuStrip();
-            var title = menu.Items.Add("DeskHub Studio v3.5.1 (Mini · Pro Touch · Circle)"); title.Enabled = false;
+            var title = menu.Items.Add("DeskHub Studio v3.5.2 (Mini · Pro Touch · Circle)"); title.Enabled = false;
             menu.Items.Add("-");
             menu.Items.Add("Abrir DeskHub Studio...", null, delegate { OpenConfigWindow(); });
             menu.Items.Add("Configurar Wi-Fi do Display (/wifi)...", null, delegate { try { Process.Start(Config.espUrl + "/wifi"); } catch { } });
@@ -2386,7 +2420,7 @@ namespace DeskHubApp
                     var r = _json.Deserialize<Dictionary<string, object>>(respTxt);
                     if (hasDc && dc.AvatarRgb565 != null && r.ContainsKey("needDiscordAvatars") && Convert.ToBoolean(r["needDiscordAvatars"]))
                         SendEspCover(dc.AvatarRgb565, dc.AvatarW, dc.AvatarH, dc.AvatarHash);
-                    else if (hasGm && _gameRgb565 != null && r.ContainsKey("needCover") && Convert.ToBoolean(r["needCover"]))
+                    if (hasGm && _gameRgb565 != null && r.ContainsKey("needCover") && Convert.ToBoolean(r["needCover"]))
                         SendEspCover(_gameRgb565, DetectedCoverSize, DetectedCoverSize, _gameHash);
                 }
                 catch { }
@@ -2407,13 +2441,15 @@ namespace DeskHubApp
                         {
                             _currentSteamAppId = appId;
                             string key = "steam_" + appId + "_" + DetectedCoverSize;
-                            if (_gameKey != key)
+                            bool shouldFetch = (_gameKey != key) || (_gameRgb565 == null && _gameCoverRetries < 3 && (DateTime.UtcNow - _lastGameCoverTry).TotalSeconds >= 12);
+                            if (shouldFetch)
                             {
                                 string steamPath = Convert.ToString(rk.GetValue("SteamPath", "")).Replace('/', '\\');
-                                _gameTitle = GetSteamGameName(appId, steamPath);
+                                if (_gameKey != key) { _gameTitle = GetSteamGameName(appId, steamPath); _gameStart = DateTime.UtcNow; _gameCoverRetries = 0; }
                                 _gamePlatform = "Steam"; _gameHash = "steam_" + appId;
-                                _gameRgb565 = LoadSteamCover(appId, steamPath, DetectedCoverSize);
-                                _gameStart = DateTime.UtcNow; _gameKey = key;
+                                _lastGameCoverTry = DateTime.UtcNow; _gameCoverRetries++;
+                                _gameRgb565 = LoadSteamCover(appId, steamPath, DetectedCoverSize, _gameTitle);
+                                _gameKey = key;
                             }
                             return true;
                         }
@@ -2434,12 +2470,37 @@ namespace DeskHubApp
                         {
                             string clean = Regex.Replace(procName.ToLower(), "[^a-z0-9]", "");
                             string key = "game_" + clean + "_" + DetectedCoverSize;
-                            if (_gameKey != key)
+                            bool shouldFetch = (_gameKey != key) || (_gameRgb565 == null && _gameCoverRetries < 3 && (DateTime.UtcNow - _lastGameCoverTry).TotalSeconds >= 12);
+                            if (shouldFetch)
                             {
+                                if (_gameKey != key) { _gameStart = DateTime.UtcNow; _gameCoverRetries = 0; }
                                 _gameTitle = KnownPcGames[i, 1]; _gamePlatform = KnownPcGames[i, 2]; _gameHash = "game_" + clean;
-                                string exePath = ""; try { exePath = p.MainModule.FileName; } catch { }
-                                _gameRgb565 = ExtractExeIconRgb565(exePath, DetectedCoverSize);
-                                _gameStart = DateTime.UtcNow; _gameKey = key;
+                                _lastGameCoverTry = DateTime.UtcNow; _gameCoverRetries++;
+                                string exePath = SafeGetProcessPath(p);
+                                _gameRgb565 = LoadNonSteamGameCover(_gameTitle, clean, exePath, DetectedCoverSize);
+                                _gameKey = key;
+                            }
+                            return true;
+                        }
+                    }
+                }
+                // Detecta Minecraft Java (javaw.exe com titulo contendo Minecraft)
+                foreach (Process p in all)
+                {
+                    if (string.Equals(p.ProcessName, "javaw", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string wt = ""; try { wt = p.MainWindowTitle ?? ""; } catch { }
+                        if (wt.IndexOf("Minecraft", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            string key = "game_mcjava_" + DetectedCoverSize;
+                            bool shouldFetch = (_gameKey != key) || (_gameRgb565 == null && _gameCoverRetries < 3 && (DateTime.UtcNow - _lastGameCoverTry).TotalSeconds >= 12);
+                            if (shouldFetch)
+                            {
+                                if (_gameKey != key) { _gameStart = DateTime.UtcNow; _gameCoverRetries = 0; }
+                                _gameTitle = "Minecraft"; _gamePlatform = "Java Edition"; _gameHash = "game_mcjava";
+                                _lastGameCoverTry = DateTime.UtcNow; _gameCoverRetries++;
+                                _gameRgb565 = LoadNonSteamGameCover("Minecraft", "minecraft", SafeGetProcessPath(p), DetectedCoverSize);
+                                _gameKey = key;
                             }
                             return true;
                         }
@@ -2476,13 +2537,86 @@ namespace DeskHubApp
             return "Steam Game #" + appId;
         }
 
-        private byte[] LoadSteamCover(int appId, string steamPath, int size)
+        private string GetCoverCacheFile(string key)
         {
+            string dir = Path.Combine(Path.GetDirectoryName(ConfigPath), "game_covers");
+            try { Directory.CreateDirectory(dir); } catch { }
+            return Path.Combine(dir, Regex.Replace(key.ToLowerInvariant(), "[^a-z0-9_]", "") + ".jpg");
+        }
+
+        private byte[] DownloadImageToRgb565(HttpClient dl, string url, int size, string saveCachePath)
+        {
+            if (string.IsNullOrEmpty(url)) return null;
+            try
+            {
+                byte[] data = dl.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                if (data != null && data.Length > 400)
+                {
+                    using (var ms = new MemoryStream(data))
+                    using (var bmp = new Bitmap(ms))
+                    {
+                        byte[] raw = ResizeCropToRgb565(bmp, size, false);
+                        if (raw != null && !string.IsNullOrEmpty(saveCachePath))
+                            try { File.WriteAllBytes(saveCachePath, data); } catch { }
+                        return raw;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private string FetchSteamStoreImageUrl(HttpClient dl, int appId)
+        {
+            try
+            {
+                string txt = dl.GetStringAsync(string.Format("https://store.steampowered.com/api/appdetails?appids={0}&filters=basic", appId)).GetAwaiter().GetResult();
+                var root = _json.Deserialize<Dictionary<string, object>>(txt);
+                string k = appId.ToString();
+                if (root != null && root.ContainsKey(k) && root[k] is Dictionary<string, object>)
+                {
+                    var entry = (Dictionary<string, object>)root[k];
+                    if (entry.ContainsKey("data") && entry["data"] is Dictionary<string, object>)
+                    {
+                        var data = (Dictionary<string, object>)entry["data"];
+                        if (data.ContainsKey("header_image") && data["header_image"] != null) return Convert.ToString(data["header_image"]);
+                        if (data.ContainsKey("capsule_image") && data["capsule_image"] != null) return Convert.ToString(data["capsule_image"]);
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private byte[] LoadSteamCover(int appId, string steamPath, int size, string gameTitle)
+        {
+            string diskCache = GetCoverCacheFile("steam_" + appId);
+            if (File.Exists(diskCache))
+            {
+                try { using (var ms = new MemoryStream(File.ReadAllBytes(diskCache))) using (var bmp = new Bitmap(ms)) return ResizeCropToRgb565(bmp, size, false); } catch { }
+            }
+
+            // 1. Cache local da Steam (suporta formato legado E novo formato 2025/2026 com subpastas SHA-1!)
             if (!string.IsNullOrEmpty(steamPath))
             {
                 string cacheDir = Path.Combine(steamPath, @"appcache\librarycache");
-                string[] files = new string[] { Path.Combine(cacheDir, appId + "_library_600x900.jpg"), Path.Combine(cacheDir, appId + "_header.jpg"), Path.Combine(cacheDir, appId + @"\library_600x900.jpg") };
-                foreach (string f in files)
+                var candidates = new List<string>();
+                candidates.Add(Path.Combine(cacheDir, appId + "_library_600x900.jpg"));
+                candidates.Add(Path.Combine(cacheDir, appId + "_header.jpg"));
+
+                string appDir = Path.Combine(cacheDir, appId.ToString());
+                if (Directory.Exists(appDir))
+                {
+                    try
+                    {
+                        string[] allJpg = Directory.GetFiles(appDir, "*.jpg", SearchOption.AllDirectories);
+                        foreach (string f in allJpg) { string n = Path.GetFileName(f).ToLowerInvariant(); if (n.Contains("600x900") || n.Contains("capsule")) candidates.Add(f); }
+                        foreach (string f in allJpg) { string n = Path.GetFileName(f).ToLowerInvariant(); if (n.Contains("header")) candidates.Add(f); }
+                        foreach (string f in allJpg) { string n = Path.GetFileName(f).ToLowerInvariant(); if (!n.Contains("blur") && !n.Contains("hero")) candidates.Add(f); }
+                    }
+                    catch { }
+                }
+                foreach (string f in candidates)
                 {
                     if (File.Exists(f))
                     {
@@ -2490,16 +2624,97 @@ namespace DeskHubApp
                     }
                 }
             }
-            string[] urls = new string[] { string.Format("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{0}/library_600x900.jpg", appId), string.Format("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{0}/header.jpg", appId) };
-            using (var dl = new HttpClient())
+
+            // 2. Online: Steam Store appdetails API (URL oficial com hash atual!) + CDNs de fallback
+            using (var dl = new HttpClient { Timeout = TimeSpan.FromSeconds(6) })
             {
-                dl.Timeout = TimeSpan.FromSeconds(4);
+                dl.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "DeskHubStudio/3.5");
+                string officialUrl = FetchSteamStoreImageUrl(dl, appId);
+                var urls = new List<string>();
+                if (!string.IsNullOrEmpty(officialUrl)) urls.Add(officialUrl);
+                urls.Add(string.Format("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{0}/library_600x900.jpg", appId));
+                urls.Add(string.Format("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{0}/library_600x900.jpg", appId));
+                urls.Add(string.Format("https://cdn.akamai.steamstatic.com/steam/apps/{0}/header.jpg", appId));
+                urls.Add(string.Format("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{0}/header.jpg", appId));
+
                 foreach (string u in urls)
                 {
-                    try { byte[] data = dl.GetByteArrayAsync(u).GetAwaiter().GetResult(); if (data != null && data.Length > 100) using (var ms = new MemoryStream(data)) using (var bmp = new Bitmap(ms)) return ResizeCropToRgb565(bmp, size, false); } catch { }
+                    byte[] raw = DownloadImageToRgb565(dl, u, size, diskCache);
+                    if (raw != null) return raw;
                 }
             }
             return null;
+        }
+
+        private byte[] LoadNonSteamGameCover(string gameTitle, string cleanKey, string exePath, int size)
+        {
+            string diskCache = GetCoverCacheFile("game_" + cleanKey);
+            if (File.Exists(diskCache))
+            {
+                try { using (var ms = new MemoryStream(File.ReadAllBytes(diskCache))) using (var bmp = new Bitmap(ms)) return ResizeCropToRgb565(bmp, size, false); } catch { }
+            }
+
+            string searchTitle = gameTitle;
+            if (searchTitle.IndexOf("FiveM", StringComparison.OrdinalIgnoreCase) >= 0) searchTitle = "Grand Theft Auto V";
+
+            using (var dl = new HttpClient { Timeout = TimeSpan.FromSeconds(6) })
+            {
+                dl.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "DeskHubStudio/3.5 (https://github.com/VitorCordS/deskhub-display)");
+
+                // 1. Steam Store Search API (acha capa HD para jogos Epic/Rockstar/Xbox/GOG que tambem existem na Steam!)
+                try
+                {
+                    string sUrl = "https://store.steampowered.com/api/storesearch/?term=" + Uri.EscapeDataString(searchTitle) + "&l=english&cc=US";
+                    string txt = dl.GetStringAsync(sUrl).GetAwaiter().GetResult();
+                    var root = _json.Deserialize<Dictionary<string, object>>(txt);
+                    var items = (root != null && root.ContainsKey("items")) ? root["items"] as ArrayList : null;
+                    if (items != null && items.Count > 0)
+                    {
+                        var first = items[0] as Dictionary<string, object>;
+                        if (first != null)
+                        {
+                            int foundId = first.ContainsKey("id") ? Convert.ToInt32(first["id"]) : 0;
+                            if (foundId > 0)
+                            {
+                                string hiUrl = FetchSteamStoreImageUrl(dl, foundId);
+                                byte[] raw = DownloadImageToRgb565(dl, hiUrl, size, diskCache);
+                                if (raw != null) return raw;
+                            }
+                            if (first.ContainsKey("tiny_image") && first["tiny_image"] != null)
+                            {
+                                byte[] raw = DownloadImageToRgb565(dl, Convert.ToString(first["tiny_image"]), size, diskCache);
+                                if (raw != null) return raw;
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                // 2. Wikipedia REST Summary Thumbnail (acha capa oficial de Valorant, LoL, Fortnite, Minecraft, Roblox, Genshin, Tarkov, WoW!)
+                try
+                {
+                    string[] wikiQueries = new string[] { searchTitle + " (video game)", searchTitle };
+                    foreach (string wq in wikiQueries)
+                    {
+                        string wUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/" + Uri.EscapeDataString(wq.Replace(' ', '_'));
+                        string wTxt = dl.GetStringAsync(wUrl).GetAwaiter().GetResult();
+                        var wObj = _json.Deserialize<Dictionary<string, object>>(wTxt);
+                        if (wObj != null && wObj.ContainsKey("thumbnail") && wObj["thumbnail"] is Dictionary<string, object>)
+                        {
+                            var th = (Dictionary<string, object>)wObj["thumbnail"];
+                            if (th.ContainsKey("source") && th["source"] != null)
+                            {
+                                byte[] raw = DownloadImageToRgb565(dl, Convert.ToString(th["source"]), size, diskCache);
+                                if (raw != null) return raw;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 3. Fallback final: icone do .exe (com QueryFullProcessImageName que nao falha no anti-cheat!)
+            return ExtractExeIconRgb565(exePath, size);
         }
 
         private byte[] ExtractExeIconRgb565(string exePath, int size)
@@ -2743,7 +2958,7 @@ namespace DeskHubApp
         {
             _ctx = ctx;
             DoubleBuffered = true;
-            Text = "DeskHub Studio v3.5.1 — Central de Controle (Mini · Pro Touch · Circle)";
+            Text = "DeskHub Studio v3.5.2 — Central de Controle (Mini · Pro Touch · Circle)";
             Icon = DeskHubContext.CreateAppIcon();
             ClientSize = new Size(760, 540);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -2818,7 +3033,7 @@ namespace DeskHubApp
             var logoPic = new PictureBox { Left = 14, Top = 14, Width = 40, Height = 40, BackColor = SIDE, SizeMode = PictureBoxSizeMode.Zoom, Image = DeskHubContext.LoadBrandLogoImage() };
             side.Controls.Add(logoPic);
             side.Controls.Add(new Label { Text = "DeskHub", Left = 60, Top = 16, Width = 112, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
-            side.Controls.Add(new Label { Text = "STUDIO  v3.5.1", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
+            side.Controls.Add(new Label { Text = "STUDIO  v3.5.2", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
 
             string[] navLabels = new string[] {
                 "  Dashboard", "  Display & Wi-Fi", "  Spotify API",
@@ -3245,7 +3460,7 @@ namespace DeskHubApp
                 Left = 14, Top = 34, Width = 514, Height = 78, ForeColor = Color.LightGray, Font = new Font("Consolas", 8.8f)
             });
 
-            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.1 — ARQUIVOS & INSTALACAO", MUTED);
+            var cSys3 = MakeCard(p5, 18, 342, 542, 126, "DESKHUB STUDIO v3.5.2 — ARQUIVOS & INSTALACAO", MUTED);
             cSys3.Controls.Add(new Label { Text = "Configuracoes: " + _ctx.ConfigPath + "\nInstalacao: " + _ctx.BaseDir, Left = 14, Top = 32, Width = 514, Height = 36, ForeColor = MUTED, Font = new Font("Segoe UI", 8f) });
             cSys3.Controls.Add(MakeBtn("Abrir Pasta Config", 14, 78, 166, 32, INPUT, CYAN, delegate { try { Process.Start("explorer.exe", Path.GetDirectoryName(_ctx.ConfigPath)); } catch { } }));
             cSys3.Controls.Add(MakeBtn("Abrir Pasta do App", 188, 78, 166, 32, INPUT, Color.White, delegate { try { Process.Start("explorer.exe", _ctx.BaseDir); } catch { } }));

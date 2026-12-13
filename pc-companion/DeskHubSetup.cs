@@ -19,15 +19,15 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DeskHub Studio Setup")]
 [assembly: AssemblyProduct("DeskHub Studio")]
 [assembly: AssemblyCompany("DeskHub Studio")]
-[assembly: AssemblyVersion("3.5.1.0")]
-[assembly: AssemblyFileVersion("3.5.1.0")]
+[assembly: AssemblyVersion("3.5.2.0")]
+[assembly: AssemblyFileVersion("3.5.2.0")]
 
 namespace DeskHubSetup
 {
     internal static class InstallerCore
     {
         public const string APP_NAME = "DeskHub Studio";
-        public const string APP_VERSION = "3.5.1";
+        public const string APP_VERSION = "3.5.2";
         public const string PUBLISHER = "DeskHub Studio";
         public const string UNINST_REG = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskHub";
         public const string RUN_REG = @"Software\Microsoft\Windows\CurrentVersion\Run";
