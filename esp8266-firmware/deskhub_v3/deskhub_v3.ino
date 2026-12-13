@@ -3098,9 +3098,12 @@ void handleOptions() { sendCorsHeaders(); server.send(204); }
 
 void handlePing() {
   sendCorsHeaders();
-  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.1.0\",\"res\":\"320x240\",\"ip\":\"") +
+  String json = String("{\"ok\":true,\"device\":\"deskhub-v3-touch\",\"version\":\"3.1.2\",\"res\":\"320x240\",\"ip\":\"") +
     WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() +
-    "\",\"screen\":\"" + screenNameStr(currentScreen) +
+    "\",\"rssi\":" + String(WiFi.RSSI()) +
+    ",\"uptime\":" + String(millis() / 1000) +
+    ",\"reconnects\":" + String(dhWifiReconnectCount) +
+    ",\"screen\":\"" + screenNameStr(currentScreen) +
     "\",\"sd\":" + (sdReady ? "true" : "false") +
     ",\"sdWallpapers\":" + String(sdWallpaperCount) +
     ",\"sdCacheHits\":" + String(sdCacheHits) + "}";
@@ -3551,7 +3554,20 @@ void loop() {
     return;
   }
 
-  if (!wifiUiActive && !dhWifiPortalActive && WiFi.status() != WL_CONNECTED) {
+  if (dhWifiPortalActive && !wifiKbOpen && dhWifiShouldAutoRetryFromPortal(WIFI_FALLBACKS, 3)) {
+    bootFrameDrawn = false;
+    if (dhWifiConnectSavedOrFallback(WIFI_FALLBACKS, 3, bootUiProgressV3, MDNS_HOSTNAME, 1)) {
+      dhWifiStopPortal();
+      wifiUiActive = false; wifiKbOpen = false;
+      syncNtpClock();
+      fetchWeatherNow();
+      enterClockScreen();
+      return;
+    }
+    needWifiUiRedraw = true;
+  }
+
+  if (!wifiUiActive && !dhWifiPortalActive && dhWifiNeedsHardReconnect()) {
     if (connectWiFi()) enterClockScreen();
     return;
   }
